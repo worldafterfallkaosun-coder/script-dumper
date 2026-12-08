@@ -1,4 +1,22 @@
 --[[
+    DUMPER++ v10  |  satu file: core v6 + Plus v8 + ACD v9  (UI baru: satu halaman)
+
+    Yang berubah dari v9 (engine v6 / Plus / ACD TIDAK diubah, hanya UI dan alur kerja):
+      * Satu halaman saja (tanpa tab): section bisa dilipat (Ringkasan, Aksi cepat, Cakupan, Modul, Live,
+        Analisis Plus, AntiCheat Doctor, Cari, Log). Status lipatan + posisi tombol tersimpan di settings.json.
+      * Tombol kecil D+ (bisa digeser) = buka / tutup panel. RightControl tetap berfungsi. Titik di tombol
+        menyala saat Scan / Dump / Live / Full Auto berjalan.
+      * Panel Plus dan AC Doctor tidak lagi melayang terpisah: menempel sebagai section di halaman yang sama
+        (lewat APP.Panel). Hasil pencarian / scan AC tampil di daftar hasil yang sama.
+      * FULL AUTO: scan > dump > analisis Plus > scan anticheat > server surface dengan satu tombol, bisa
+        dihentikan, lalu menulis DumpPP/Sessions/<PlaceId>_<jam>.md yang menunjuk ke semua keluaran.
+        Opsi: mulai Live otomatis setelah selesai. API: getgenv().DumperPP.FullAuto().
+      * Preset modul dump (Cepat / Standar / Penuh), chip status Scan / Dump / Live / Plus / ACD,
+        cari terpadu (Instance, Remote, Source, GC, Attribute, Value, Riwayat live; Source mendukung "re:pola"),
+        log UI dibatasi 300 baris agar ringan.
+]]
+
+--[[
     DUMPER++ v6 "Overdrive" + PLUS v8  |  satu file (Luau / executor)
 
     Cukup execute file ini sekali. Isinya: Dumper++ v6 apa adanya (tidak diubah) + add-on Plus v8 di bagian paling
@@ -174,6 +192,7 @@ local CFG = {
 
     UIKey     = "RightControl",
     UIMaxRows = 120,
+    UIState   = { open = true, fabX = -1, fabY = -1, collapsed = {}, autoLive = false }, -- v10: posisi tombol, section terbuka
 }
 
 local function merge(dst, src)
@@ -3358,8 +3377,8 @@ local function toggle(parent, txt, get, set, supported)
         Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = T.panel, Text = "", AutoButtonColor = false, BorderSizePixel = 0,
     }, parent))
     corner(b)
-    local l = label(b, txt .. (supported == false and "  (tidak didukung)" or ""),
-        { Size = UDim2.new(1, -56, 1, 0), Position = UDim2.new(0, 10, 0, 0), TextWrapped = false })
+    local l = label(b, txt .. (supported == false and "  (n/a)" or ""),
+        { Size = UDim2.new(1, -56, 1, 0), Position = UDim2.new(0, 10, 0, 0), TextWrapped = false, TextSize = 12, TextTruncate = Enum.TextTruncate.AtEnd })
     local pill = new("Frame", { Size = UDim2.fromOffset(34, 18), Position = UDim2.new(1, -44, 0.5, -9), BackgroundColor3 = T.off, BorderSizePixel = 0 }, b)
     corner(pill, 9)
     local dot = new("Frame", { Size = UDim2.fromOffset(14, 14), Position = UDim2.fromOffset(2, 2), BackgroundColor3 = T.text, BorderSizePixel = 0 }, pill)
@@ -3410,60 +3429,52 @@ end
 
 function UI.build()
     if splash.gui then pcall(function() splash.gui:Destroy() end) end
+    local TweenService = svc("TweenService")
     local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(800, 600)
-    local WW, HH = math.min(500, vp.X - 20), math.min(660, vp.Y - 40)
+    local WW, HH = math.min(470, vp.X - 20), math.min(640, vp.Y - 60)
+
+    local ST = CFG.UIState
+    if type(ST) ~= "table" then
+        ST = { open = true, fabX = -1, fabY = -1, collapsed = {}, autoLive = false }
+        CFG.UIState = ST
+    end
+    if type(ST.collapsed) ~= "table" then ST.collapsed = {} end
 
     local gui = new("ScreenGui", { Name = HttpService and HttpService:GenerateGUID(false) or "DumperPP", ResetOnSpawn = false, DisplayOrder = 2147483647, IgnoreGuiInset = true })
     APP.gui = gui
     onCleanup(function() pcall(function() gui:Destroy() end) end)
 
-    local main = new("Frame", { Size = UDim2.fromOffset(WW, HH), Position = UDim2.new(0.5, -WW / 2, 0.5, -HH / 2), BackgroundColor3 = T.bg, BorderSizePixel = 0, ClipsDescendants = true }, gui)
-    corner(main, 10)
+    ---------------------------------------------------------------- panel utama (satu halaman)
+    local HEAD, FOOT = 38, 44
+    local main = new("Frame", {
+        Size = UDim2.fromOffset(WW, HH),
+        Position = UDim2.fromOffset(math.floor((vp.X - WW) / 2), math.floor((vp.Y - HH) / 2)),
+        BackgroundColor3 = T.bg, BorderSizePixel = 0, ClipsDescendants = true, Visible = ST.open ~= false,
+    }, gui)
+    corner(main, 12)
     new("UIStroke", { Color = T.panel2, Thickness = 1 }, main)
+    local scale = new("UIScale", { Scale = 1 }, main)
 
-    -- title bar (drag)
-    local title = new("Frame", { Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = T.panel, BorderSizePixel = 0 }, main)
-    label(title, ("Dumper++ v%s  Overdrive"):format(VERSION), { Size = UDim2.new(1, -90, 1, 0), Position = UDim2.fromOffset(12, 0), Font = Enum.Font.GothamBold, TextSize = 14, TextWrapped = false })
-    local collapsed = false
-    local body = new("Frame", { Size = UDim2.new(1, 0, 1, -34), Position = UDim2.fromOffset(0, 34), BackgroundTransparency = 1 }, main)
-    button(title, "-", function()
-        collapsed = not collapsed
-        body.Visible = not collapsed
-        main.Size = collapsed and UDim2.fromOffset(WW, 34) or UDim2.fromOffset(WW, HH)
-    end, { Size = UDim2.fromOffset(28, 22), Position = UDim2.new(1, -66, 0.5, -11), BackgroundColor3 = T.panel2 })
-    button(title, "x", function() APP.Destroy() end, { Size = UDim2.fromOffset(28, 22), Position = UDim2.new(1, -34, 0.5, -11), BackgroundColor3 = T.bad })
+    local head = new("Frame", { Size = UDim2.new(1, 0, 0, HEAD), BackgroundColor3 = T.panel, BorderSizePixel = 0 }, main)
+    local hdot = new("Frame", { Size = UDim2.fromOffset(8, 8), Position = UDim2.fromOffset(14, 15), BackgroundColor3 = T.accent, BorderSizePixel = 0 }, head)
+    corner(hdot, 4)
+    label(head, "Dumper++", { Size = UDim2.fromOffset(86, HEAD), Position = UDim2.fromOffset(30, 0), Font = Enum.Font.GothamBold, TextSize = 15, TextWrapped = false })
+    label(head, ("v10  |  core %s  |  Plus 8  |  ACD 9"):format(VERSION), { Size = UDim2.new(1, -190, 1, 0), Position = UDim2.fromOffset(118, 0), TextSize = 11, TextColor3 = T.dim, TextWrapped = false })
 
-    local dragging, dragStart, startPos
-    title.InputBegan:Connect(function(i)
-        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-            dragging, dragStart, startPos = true, i.Position, main.Position
-            i.Changed:Connect(function() if i.UserInputState == Enum.UserInputState.End then dragging = false end end)
-        end
-    end)
-    if UIS then
-        local c1 = UIS.InputChanged:Connect(function(i)
-            if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
-                local d = i.Position - dragStart
-                main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
-            end
-        end)
-        local c2 = UIS.InputBegan:Connect(function(i, gp)
-            if gp then return end
-            local okk, kc = pcall(function() return Enum.KeyCode[CFG.UIKey] end)
-            if okk and i.KeyCode == kc then gui.Enabled = not gui.Enabled end
-        end)
-        onCleanup(function() c1:Disconnect() c2:Disconnect() end)
-    end
+    local page = new("ScrollingFrame", {
+        Size = UDim2.new(1, 0, 1, -(HEAD + FOOT)), Position = UDim2.fromOffset(0, HEAD), BackgroundTransparency = 1, BorderSizePixel = 0,
+        ScrollBarThickness = 4, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+        ScrollingDirection = Enum.ScrollingDirection.Y, ElasticBehavior = Enum.ElasticBehavior.Never,
+    }, main)
+    new("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }, page)
+    new("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 12), PaddingTop = UDim.new(0, 10), PaddingBottom = UDim.new(0, 12) }, page)
 
-    -- tab bar + content + status bar
-    local tabs = new("Frame", { Size = UDim2.new(1, 0, 0, 30), BackgroundTransparency = 1 }, body)
-    new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, tabs)
-    new("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8), PaddingTop = UDim.new(0, 4) }, tabs)
-    local content = new("Frame", { Size = UDim2.new(1, 0, 1, -72), Position = UDim2.fromOffset(0, 30), BackgroundTransparency = 1 }, body)
-    local bar = new("Frame", { Size = UDim2.new(1, 0, 0, 42), Position = UDim2.new(0, 0, 1, -42), BackgroundColor3 = T.panel, BorderSizePixel = 0 }, body)
-    local statusLbl = label(bar, "siap", { Size = UDim2.new(1, -16, 0, 22), Position = UDim2.fromOffset(8, 3), Font = Enum.Font.Code, TextSize = 12, TextWrapped = false })
-    local pbg = new("Frame", { Size = UDim2.new(1, -16, 0, 6), Position = UDim2.new(0, 8, 1, -12), BackgroundColor3 = T.off, BorderSizePixel = 0 }, bar)
+    local bar = new("Frame", { Size = UDim2.new(1, 0, 0, FOOT), Position = UDim2.new(0, 0, 1, -FOOT), BackgroundColor3 = T.panel, BorderSizePixel = 0 }, main)
+    local statusLbl = label(bar, "siap", { Size = UDim2.new(1, -16, 0, 22), Position = UDim2.fromOffset(10, 4), Font = Enum.Font.Code, TextSize = 12, TextWrapped = false, TextTruncate = Enum.TextTruncate.AtEnd })
+    local pbg = new("Frame", { Size = UDim2.new(1, -20, 0, 5), Position = UDim2.new(0, 10, 1, -12), BackgroundColor3 = T.off, BorderSizePixel = 0 }, bar)
+    corner(pbg, 3)
     local pfill = new("Frame", { Size = UDim2.new(0, 0, 1, 0), BackgroundColor3 = T.accent, BorderSizePixel = 0 }, pbg)
+    corner(pfill, 3)
     local function setStatus(text, frac, color)
         statusLbl.Text = tostring(text)
         statusLbl.TextColor3 = color or T.text
@@ -3479,31 +3490,318 @@ function UI.build()
         setStatus(okMsg or "disalin ke clipboard", nil, T.accent)
     end
 
-    local pages, tabBtns = {}, {}
-    local function showPage(name)
-        for n, p in next, pages do p.Visible = (n == name) end
-        for n, b in next, tabBtns do b.BackgroundColor3 = (n == name) and T.accent or T.panel2; b.TextColor3 = (n == name) and T.bg or T.text end
-    end
-    local function addTab(name, txt, page)
-        pages[name] = page
-        local b = button(tabs, txt, function() showPage(name) end, { Size = UDim2.new(0.2, -3, 1, -4), TextSize = 12 })
-        b.LayoutOrder = #tabs:GetChildren()
-        tabBtns[name] = b
+    ---------------------------------------------------------------- drag + tombol buka/tutup kecil (FAB)
+    local function makeDraggable(handle, target, onTap, onDrop)
+        if not UIS then return end
+        local dragging, dragInput, startMouse, startPos, moved = false, nil, nil, nil, false
+        handle.InputBegan:Connect(function(i)
+            if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+                dragging, moved, dragInput = true, false, i
+                startMouse = Vector2.new(i.Position.X, i.Position.Y)
+                startPos = Vector2.new(target.AbsolutePosition.X, target.AbsolutePosition.Y)
+            end
+        end)
+        local c1 = UIS.InputChanged:Connect(function(i)
+            if not dragging then return end
+            if i.UserInputType == Enum.UserInputType.MouseMovement or (i.UserInputType == Enum.UserInputType.Touch and i == dragInput) then
+                local d = Vector2.new(i.Position.X, i.Position.Y) - startMouse
+                if d.Magnitude > 6 then moved = true end
+                if moved then
+                    local vs, sz = gui.AbsoluteSize, target.AbsoluteSize
+                    target.Position = UDim2.fromOffset(
+                        math.clamp(startPos.X + d.X, 0, math.max(0, vs.X - sz.X)),
+                        math.clamp(startPos.Y + d.Y, 0, math.max(0, vs.Y - sz.Y)))
+                end
+            end
+        end)
+        local c2 = UIS.InputEnded:Connect(function(i)
+            if dragging and (i.UserInputType == Enum.UserInputType.MouseButton1 or (i.UserInputType == Enum.UserInputType.Touch and i == dragInput)) then
+                dragging = false
+                if moved then
+                    if onDrop then onDrop() end
+                elseif onTap then
+                    onTap()
+                end
+            end
+        end)
+        onCleanup(function() c1:Disconnect() c2:Disconnect() end)
     end
 
-    -------------------------------------------------- Overview
-    local ov = scrollPage(content)
-    local infoLbl = ordered(ov, label(ov, "", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, RichText = true, Font = Enum.Font.Code, TextSize = 12 }))
-    local fwLbl = ordered(ov, label(ov, "", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, RichText = true, TextSize = 12 }))
-    local capLbl = ordered(ov, label(ov, "", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, RichText = true, TextSize = 11 }))
-    local doRescan
+    local fab = new("TextButton", {
+        Name = "Fab", Size = UDim2.fromOffset(38, 38), BackgroundColor3 = T.panel, Text = "D+", Font = Enum.Font.GothamBold,
+        TextSize = 13, TextColor3 = T.accent, AutoButtonColor = false, BorderSizePixel = 0, ZIndex = 5,
+    }, gui)
+    corner(fab, 19)
+    local fstroke = new("UIStroke", { Color = T.accent, Thickness = 1.5, Transparency = 0.15 }, fab)
+    local badge = new("Frame", { Size = UDim2.fromOffset(10, 10), Position = UDim2.new(1, -9, 0, -1), BackgroundColor3 = T.accent, BorderSizePixel = 0, Visible = false, ZIndex = 6 }, fab)
+    corner(badge, 5)
+    do
+        local fx, fy = ST.fabX, ST.fabY
+        if type(fx) ~= "number" or type(fy) ~= "number" or fx < 0 or fy < 0 then fx, fy = 10, math.floor(vp.Y * 0.35) end
+        fab.Position = UDim2.fromOffset(math.clamp(fx, 0, math.max(0, vp.X - 38)), math.clamp(fy, 0, math.max(0, vp.Y - 38)))
+    end
 
-    -------------------------------------------------- Dump
-    local dp = scrollPage(content)
-    local scopeLbl = label(dp, "", { Size = UDim2.new(1, 0, 0, 30), Font = Enum.Font.GothamMedium })
-    scopeLbl.LayoutOrder = 0
-    local sysBox
-    local function refreshScope()
+    local panelOpen = ST.open ~= false
+    local function setOpen(v)
+        panelOpen = v and true or false
+        ST.open = panelOpen
+        saveSettings()
+        fstroke.Color = panelOpen and T.accent or T.dim
+        if not TweenService then
+            main.Visible = panelOpen
+            return
+        end
+        if panelOpen then
+            main.Visible = true
+            scale.Scale = 0.92
+            pcall(function() TweenService:Create(scale, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Scale = 1 }):Play() end)
+        else
+            pcall(function() TweenService:Create(scale, TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { Scale = 0.92 }):Play() end)
+            task.delay(0.13, function() if not panelOpen then main.Visible = false end end)
+        end
+    end
+    fstroke.Color = panelOpen and T.accent or T.dim
+
+    makeDraggable(head, main)
+    makeDraggable(fab, fab, function() setOpen(not panelOpen) end, function()
+        ST.fabX, ST.fabY = fab.AbsolutePosition.X, fab.AbsolutePosition.Y
+        saveSettings()
+    end)
+    button(head, "-", function() setOpen(false) end, { Size = UDim2.fromOffset(28, 22), Position = UDim2.new(1, -66, 0.5, -11), BackgroundColor3 = T.panel2 })
+    button(head, "x", function() APP.Destroy() end, { Size = UDim2.fromOffset(28, 22), Position = UDim2.new(1, -34, 0.5, -11), BackgroundColor3 = T.bad })
+    if UIS then
+        local ck = UIS.InputBegan:Connect(function(i, gp)
+            if gp then return end
+            local okk, kc = pcall(function() return Enum.KeyCode[CFG.UIKey] end)
+            if okk and i.KeyCode == kc then setOpen(not panelOpen) end
+        end)
+        onCleanup(function() ck:Disconnect() end)
+    end
+
+    ---------------------------------------------------------------- komponen: chip status, accordion, baris tombol, kotak teks
+    local chipsRow = new("Frame", { Size = UDim2.new(1, 0, 0, 24), BackgroundTransparency = 1, LayoutOrder = 1 }, page)
+    new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder }, chipsRow)
+    local chips, chipN = {}, 0
+    local function mkChip(id, text)
+        chipN = chipN + 1
+        local f = new("Frame", { Size = UDim2.new(0.2, -4, 1, 0), BackgroundColor3 = T.panel, BorderSizePixel = 0, LayoutOrder = chipN }, chipsRow)
+        corner(f, 12)
+        local d = new("Frame", { Size = UDim2.fromOffset(8, 8), Position = UDim2.fromOffset(9, 8), BackgroundColor3 = T.off, BorderSizePixel = 0 }, f)
+        corner(d, 4)
+        local l = label(f, text, { Size = UDim2.new(1, -24, 1, 0), Position = UDim2.fromOffset(22, 0), TextSize = 11, TextWrapped = false, TextColor3 = T.dim })
+        chips[id] = { dot = d, txt = l }
+    end
+    local function setChip(id, color, text)
+        local c = chips[id]
+        if not c then return end
+        c.dot.BackgroundColor3 = color
+        if text then c.txt.Text = text end
+    end
+    mkChip("scan", "Scan") mkChip("dump", "Dump") mkChip("live", "Live") mkChip("plus", "Plus") mkChip("acd", "ACD")
+
+    local secs = {}
+    local function accordion(key, title, defaultOpen, order, hint)
+        local holder = new("Frame", {
+            Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = T.panel, BorderSizePixel = 0,
+            LayoutOrder = order, Name = "sec_" .. key,
+        }, page)
+        corner(holder, 10)
+        new("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, holder)
+        new("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8) }, holder)
+        local hb = new("TextButton", { Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1, Text = "", AutoButtonColor = false, LayoutOrder = 0 }, holder)
+        local sign = label(hb, "+", { Size = UDim2.fromOffset(18, 34), Position = UDim2.fromOffset(2, 0), Font = Enum.Font.GothamBold, TextSize = 16, TextColor3 = T.accent, TextWrapped = false })
+        label(hb, title, { Size = UDim2.new(1, -150, 1, 0), Position = UDim2.fromOffset(24, 0), Font = Enum.Font.GothamBold, TextSize = 13, TextWrapped = false })
+        label(hb, hint or "", { Size = UDim2.fromOffset(120, 34), Position = UDim2.new(1, -122, 0, 0), TextSize = 10, TextColor3 = T.dim, TextXAlignment = Enum.TextXAlignment.Right, TextWrapped = false })
+        local body = new("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, LayoutOrder = 1 }, holder)
+        new("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, body)
+        local opened
+        local function setSec(v, persist)
+            opened = v
+            body.Visible = v
+            sign.Text = v and "-" or "+"
+            if persist then
+                ST.collapsed[key] = not v
+                saveSettings()
+            end
+        end
+        local st = ST.collapsed[key]
+        if st == nil then setSec(defaultOpen, false) else setSec(not st, false) end
+        hb.Activated:Connect(function() setSec(not opened, true) end)
+        secs[key] = function(v) setSec(v, true) end
+        return body
+    end
+
+    local function btnRow(parent, specs, h)
+        local r = ordered(parent, new("Frame", { Size = UDim2.new(1, 0, 0, h or 30), BackgroundTransparency = 1 }, parent))
+        new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, r)
+        local n, out = #specs, {}
+        for i, s in ipairs(specs) do
+            local props = { Size = UDim2.new(1 / n, -6 * (n - 1) / n, 1, 0), TextSize = 12, LayoutOrder = i }
+            for k, v in next, s[3] or {} do props[k] = v end
+            out[i] = button(r, s[1], s[2], props)
+        end
+        return out, r
+    end
+    local function bigButton(parent, txt, cb, props)
+        local p = { Size = UDim2.new(1, 0, 0, 30), TextSize = 12 }
+        for k, v in next, props or {} do p[k] = v end
+        return ordered(parent, button(parent, txt, cb, p))
+    end
+    local function box(parent, placeholder, props)
+        local p = {
+            Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = T.panel2, TextColor3 = T.text, PlaceholderText = placeholder, PlaceholderColor3 = T.dim,
+            Text = "", Font = Enum.Font.Gotham, TextSize = 12, ClearTextOnFocus = false, BorderSizePixel = 0, TextXAlignment = Enum.TextXAlignment.Left,
+        }
+        for k, v in next, props or {} do p[k] = v end
+        local b = ordered(parent, new("TextBox", p, parent))
+        corner(b)
+        new("UIPadding", { PaddingLeft = UDim.new(0, 10) }, b)
+        return b
+    end
+    local function listBox(parent, h)
+        local sf = ordered(parent, new("ScrollingFrame", {
+            Size = UDim2.new(1, 0, 0, h), BackgroundColor3 = T.bg, BorderSizePixel = 0, ScrollBarThickness = 4,
+            CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollingDirection = Enum.ScrollingDirection.Y,
+            Active = true, ElasticBehavior = Enum.ElasticBehavior.Never,
+        }, parent))
+        corner(sf)
+        new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 1) }, sf)
+        new("UIPadding", { PaddingLeft = UDim.new(0, 5), PaddingRight = UDim.new(0, 5), PaddingTop = UDim.new(0, 4) }, sf)
+        ORD[sf] = 0
+        return sf
+    end
+
+    ---------------------------------------------------------------- 1. ringkasan (order 10)
+    local ovBody = accordion("ov", "Ringkasan", true, 10, "game + executor")
+    local infoLbl = ordered(ovBody, label(ovBody, "", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, RichText = true, Font = Enum.Font.Code, TextSize = 12 }))
+    local fwLbl = ordered(ovBody, label(ovBody, "", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, RichText = true, TextSize = 12 }))
+    local capLbl = ordered(ovBody, label(ovBody, "", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, RichText = true, TextSize = 11 }))
+    local doRescan, fillOverview, buildSystems, refreshScope
+
+    ---------------------------------------------------------------- 2. aksi cepat (order 20)
+    local actBody = accordion("act", "Aksi cepat", true, 20, "full auto / dump / live")
+    local FA = { running = false, stop = false }
+    local faBtn, dumpBtn, liveBtn2
+
+    local function startLive()
+        if L.on then
+            L.stop()
+        else
+            L.start()
+        end
+    end
+
+    local function fullAuto()
+        if FA.running then
+            FA.stop, APP.cancel = true, true
+            setStatus("menghentikan full auto...", nil, T.warn)
+            return
+        end
+        if D.running or SCAN.busy then
+            setStatus("tunggu proses yang berjalan selesai", nil, T.warn)
+            return
+        end
+        FA.running, FA.stop, APP.cancel = true, false, false
+        task.spawn(function()
+            local plus, acd = ENV.DumperPP_Plus, ENV.DumperPP_ACD
+            local steps = { "scan" }
+            if CAN_WRITE then
+                steps[#steps + 1] = "dump"
+            else
+                LOG.add("warn", "full auto: executor tanpa writefile, dump dilewati")
+            end
+            if plus then steps[#steps + 1] = "plus" end
+            if acd then
+                steps[#steps + 1] = "ac"
+                steps[#steps + 1] = "surface"
+            end
+            local N, res, t0 = #steps, {}, os.clock()
+            local function note(i, text, frac) setStatus(("[%d/%d] %s"):format(i, N, tostring(text)), (i - 1 + (frac or 0)) / N) end
+            local ok, err = pcall(function()
+                for i, st in ipairs(steps) do
+                    if FA.stop or APP.dead then return end
+                    if st == "scan" then
+                        local okS, eS = pcall(S.run, function(f, t) note(i, t, f) end)
+                        if not okS then error("scan: " .. tostring(eS)) end
+                        fillOverview() buildSystems() refreshScope()
+                        res.scan = ("%d sistem | %d instance"):format(#SCAN.systems, SCAN.info.total or 0)
+                    elseif st == "dump" then
+                        note(i, "dump...", 0)
+                        D.run()
+                        res.dump = W.root and ("workspace/" .. W.root) or "(tidak ada folder)"
+                    elseif st == "plus" then
+                        local okP, r, e = pcall(plus.Analyze, function(t) note(i, t) end)
+                        res.plus = (okP and r) and ("workspace/" .. tostring(r.dir)) or tostring(okP and e or r)
+                    elseif st == "ac" then
+                        local okA, r, e = pcall(acd.Scan, function(t) note(i, t) end)
+                        res.ac = (okA and r) and ("%d script AC (%d tinggi) | %d remote AC"):format(r.flagged, r.high, r.remotes) or tostring(okA and e or r)
+                    elseif st == "surface" then
+                        local okA, r, e = pcall(acd.ServerSurface, function(t) note(i, t) end)
+                        res.surface = (okA and r) and ("%d remote | %d request | %d push | %d sensitif"):format(r.remotes, r.request, r.push, r.sensitive) or tostring(okA and e or r)
+                    end
+                end
+            end)
+            if not ok then LOG.add("error", "full auto: " .. tostring(err)) end
+            -- indeks sesi: satu berkas yang menunjuk ke semua keluaran
+            if CAN_WRITE and not APP.dead then
+                pcall(function()
+                    local stamp = os.date("%Y%m%d_%H%M%S")
+                    local lines = { ("# Dumper++ sesi | PlaceId %d | %s"):format(game.PlaceId, stamp), ("- durasi: %.1fs"):format(os.clock() - t0), "" }
+                    for _, k in ipairs({ "scan", "dump", "plus", "ac", "surface" }) do
+                        if res[k] then lines[#lines + 1] = ("- **%s**: %s"):format(k, res[k]) end
+                    end
+                    if acd and acd.dir then lines[#lines + 1] = ("- **acd folder**: workspace/%s"):format(tostring(acd.dir)) end
+                    if CAP.makefolder then pcall(CAP.makefolder, "DumpPP/Sessions") end
+                    CAP.writefile(("DumpPP/Sessions/%d_%s.md"):format(game.PlaceId, stamp), table.concat(lines, "\n"))
+                end)
+            end
+            if ST.autoLive and not L.on and not APP.dead and not FA.stop then pcall(L.start) end
+            local stopped = FA.stop
+            FA.running, FA.stop, APP.cancel = false, false, false
+            setStatus(stopped and "full auto dihentikan" or (ok and ("full auto selesai | %.1fs"):format(os.clock() - t0) or "full auto gagal (lihat Log)"), 1, (ok and not stopped) and T.accent or T.warn)
+        end)
+    end
+    APP.FullAuto = fullAuto
+
+    faBtn = bigButton(actBody, "FULL AUTO (scan > dump > analisis > anticheat)", fullAuto, { Size = UDim2.new(1, 0, 0, 38), BackgroundColor3 = T.accent, TextColor3 = T.bg, Font = Enum.Font.GothamBold, TextSize = 13 })
+    local function dumpAction()
+        if D.running then
+            APP.cancel = true
+            setStatus("menghentikan...", nil, T.warn)
+            return
+        end
+        if not CAN_WRITE or FA.running then return end
+        task.spawn(D.run)
+    end
+    local aRow = btnRow(actBody, {
+        { CAN_WRITE and "MULAI DUMP" or "DUMP BUTUH writefile", dumpAction, { BackgroundColor3 = CAN_WRITE and T.blue or T.off, TextColor3 = T.bg, Font = Enum.Font.GothamBold } },
+        { "LIVE: MULAI", startLive, { BackgroundColor3 = T.accent, TextColor3 = T.bg, Font = Enum.Font.GothamBold } },
+    }, 34)
+    dumpBtn, liveBtn2 = aRow[1], aRow[2]
+    btnRow(actBody, {
+        { "Bandingkan dump", function()
+            if D.running then return end
+            setStatus("membandingkan dump...", nil)
+            task.spawn(function()
+                local okd = D.diffLatest()
+                setStatus(okd and "diff selesai -> diff_vs_prev.txt" or "diff tidak dibuat (lihat Log)", nil, okd and T.accent or T.warn)
+            end)
+        end },
+        { "Simpan live", function()
+            task.spawn(function()
+                L.flushNow()
+                setStatus("log + remote_stats + katalog disimpan", nil, T.accent)
+            end)
+        end },
+        { "Rescan map", function() doRescan() end },
+    }, 28)
+    toggle(actBody, "Mulai Live setelah Full Auto", function() return ST.autoLive == true end, function(v) ST.autoLive = v end)
+
+    ---------------------------------------------------------------- 3. cakupan sistem (order 30)
+    local scBody = accordion("scope", "Cakupan sistem", false, 30, "pilih apa yang di-dump")
+    local scopeLbl = ordered(scBody, label(scBody, "", { Size = UDim2.new(1, 0, 0, 30), Font = Enum.Font.GothamMedium, TextSize = 12 }))
+    local sysBox, kwBox
+    refreshScope = function()
         local names = {}
         for id in next, SC.sel do names[#names + 1] = (id == "custom") and ("kustom:" .. table.concat(customToks, "/")) or id end
         table.sort(names)
@@ -3515,19 +3813,32 @@ function UI.build()
             scopeLbl.TextColor3 = T.accent
         end
     end
-
-    local function buildSystems()
-        if sysBox then sysBox:Destroy() end
-        sysBox = new("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1 }, dp)
-        sysBox.LayoutOrder = 2
-        new("UIListLayout", { Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder }, sysBox)
+    btnRow(scBody, {
+        { "Pilih semua", function()
+            for _, s in ipairs(SCAN.systems) do SC.sel[s.id] = true end
+            SC.reset() buildSystems() refreshScope()
+        end },
+        { "Kosongkan", function()
+            SC.sel = {}
+            S.setCustom("")
+            if kwBox then kwBox.Text = "" end
+            SC.reset() buildSystems() refreshScope()
+        end },
+    }, 28)
+    sysBox = ordered(scBody, new("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1 }, scBody))
+    new("UIListLayout", { Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder }, sysBox)
+    buildSystems = function()
+        for _, c in ipairs(sysBox:GetChildren()) do
+            if c:IsA("GuiObject") then c:Destroy() end
+        end
+        ORD[sysBox] = 0
         local maxScore = 1
         for _, s in ipairs(SCAN.systems) do maxScore = math.max(maxScore, s.score) end
         if #SCAN.systems == 0 then
             ordered(sysBox, label(sysBox, "Tidak ada sistem terdeteksi dari penamaan. Pakai kata kunci kustom di bawah.", { Size = UDim2.new(1, 0, 0, 34), TextColor3 = T.dim, TextSize = 12 }))
         end
         for _, s in ipairs(SCAN.systems) do
-            local b = ordered(sysBox, new("TextButton", { Size = UDim2.new(1, 0, 0, 40), BackgroundColor3 = T.panel, Text = "", AutoButtonColor = false, BorderSizePixel = 0 }, sysBox))
+            local b = ordered(sysBox, new("TextButton", { Size = UDim2.new(1, 0, 0, 40), BackgroundColor3 = T.panel2, Text = "", AutoButtonColor = false, BorderSizePixel = 0 }, sysBox))
             corner(b)
             local stroke = new("UIStroke", { Color = T.accent, Thickness = 1.5, Transparency = SC.sel[s.id] and 0 or 1 }, b)
             label(b, s.name, { Size = UDim2.new(0.62, 0, 0, 18), Position = UDim2.fromOffset(10, 4), Font = Enum.Font.GothamMedium, TextWrapped = false })
@@ -3545,116 +3856,83 @@ function UI.build()
             end)
         end
     end
-
-    local kwBox
-    local rowBtns = ordered(dp, new("Frame", { Size = UDim2.new(1, 0, 0, 28), BackgroundTransparency = 1 }, dp))
-    rowBtns.LayoutOrder = 1
-    new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6) }, rowBtns)
-    button(rowBtns, "Pilih semua", function()
-        for _, s in ipairs(SCAN.systems) do SC.sel[s.id] = true end
-        SC.reset() buildSystems() refreshScope()
-    end, { Size = UDim2.new(0.5, -3, 1, 0), TextSize = 12 })
-    button(rowBtns, "Kosongkan", function()
-        SC.sel = {}
-        S.setCustom("")
-        if kwBox then kwBox.Text = "" end
-        SC.reset() buildSystems() refreshScope()
-    end, { Size = UDim2.new(0.5, -3, 1, 0), TextSize = 12 })
-    kwBox = new("TextBox", {
-        Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = T.panel, TextColor3 = T.text, PlaceholderText = "kata kunci tambahan (pisah koma): sword, orb, boss",
-        PlaceholderColor3 = T.dim, Text = "", Font = Enum.Font.Gotham, TextSize = 12, ClearTextOnFocus = false,
-        BorderSizePixel = 0, TextXAlignment = Enum.TextXAlignment.Left,
-    }, dp)
-    corner(kwBox)
-    new("UIPadding", { PaddingLeft = UDim.new(0, 10) }, kwBox)
-    kwBox.LayoutOrder = 3
+    kwBox = box(scBody, "kata kunci tambahan (pisah koma): sword, orb, boss")
     kwBox.FocusLost:Connect(function()
         S.setCustom(kwBox.Text)
         refreshScope()
     end)
-    ORD[dp] = 3
 
-    section(dp, "MODUL DUMP")
+    ---------------------------------------------------------------- 4. modul dump (order 40)
+    local mdBody = accordion("mods", "Modul dump", false, 40, "preset + 16 modul")
     local MODS = {
-        { "instances", "Instance tree + values + attributes", true },
-        { "tags", "CollectionService tags", true },
-        { "scripts", "Script + decompile (+ xref)", true },
-        { "modules_return", "Return ModuleScript (yang sudah load)", CAP.getloadedmodules ~= nil },
-        { "senv", "Script environment (getsenv)", CAP.getsenv ~= nil },
-        { "gc", "Garbage collector (fungsi + tabel)", CAP.getgc ~= nil },
-        { "remotes", "Remote + handler client + remotes_api.lua", true },
-        { "gui", "GUI: tombol + koneksi handler", true },
-        { "prompts", "ProximityPrompt / ClickDetector", true },
-        { "player", "Snapshot pemain lokal", true },
-        { "callsites", "Callsite remote statis + alias (butuh Script)", true },
-        { "strings", "String / URL / asset / attribute / tag (butuh Script)", true },
-        { "assets", "Aset instance (anim / sound / gambar / mesh)", true },
-        { "gameinfo", "Info game + setting service + Teams", true },
-        { "require_unloaded", "Require modul belum-load (data murni) [berisiko]", CAP.decompile ~= nil },
-        { "saveinstance", "saveinstance() bawaan executor", CAP.saveinstance ~= nil },
+        { "instances", "Instance + values", true },
+        { "tags", "Tags", true },
+        { "scripts", "Script + decompile", true },
+        { "modules_return", "Return modul", CAP.getloadedmodules ~= nil },
+        { "senv", "Script env", CAP.getsenv ~= nil },
+        { "gc", "Garbage collector", CAP.getgc ~= nil },
+        { "remotes", "Remote + API", true },
+        { "gui", "GUI + handler", true },
+        { "prompts", "Prompt / Click", true },
+        { "player", "Snapshot pemain", true },
+        { "callsites", "Callsite statis", true },
+        { "strings", "String / URL / attr", true },
+        { "assets", "Aset instance", true },
+        { "gameinfo", "Info game", true },
+        { "require_unloaded", "Require belum-load", CAP.decompile ~= nil },
+        { "saveinstance", "saveinstance()", CAP.saveinstance ~= nil },
     }
-    for _, m in ipairs(MODS) do
-        toggle(dp, m[2], function() return CFG.Modules[m[1]] end, function(v) CFG.Modules[m[1]] = v end, m[3])
-    end
-    toggle(dp, "Decompile (off = constants/protos saja)", function() return CFG.DecompileScripts end, function(v) CFG.DecompileScripts = v end, CAP.decompile ~= nil)
-    toggle(dp, "XRef remote <-> script (xref.txt)", function() return CFG.XRef end, function(v) CFG.XRef = v end)
-    toggle(dp, "Cache decompile (DumpPP/cache)", function() return CFG.DecompileCache end, function(v) CFG.DecompileCache = v end,
-        CAP.getscripthash ~= nil and CAP.isfile ~= nil and CAP.readfile ~= nil)
-    toggle(dp, "Auto-diff vs dump sebelumnya", function() return CFG.AutoDiff end, function(v) CFG.AutoDiff = v end, CAP.listfiles ~= nil and CAP.readfile ~= nil)
-    toggle(dp, "Simpan bytecode mentah", function() return CFG.DumpBytecode end, function(v) CFG.DumpBytecode = v end, CAP.getscriptbytecode ~= nil)
-    toggle(dp, "Sertakan CoreGui / CorePackages", function() return CFG.DumpCore end, function(v) CFG.DumpCore = v end)
-
-    local dumpBtn
-    dumpBtn = ordered(dp, button(dp, CAN_WRITE and "MULAI DUMP" or "DUMP BUTUH writefile", function()
-        if D.running then
-            APP.cancel = true
-            setStatus("menghentikan...", nil, T.warn)
-            return
+    local PRESETS = {
+        Cepat = { instances = true, tags = false, scripts = true, modules_return = false, senv = false, gc = false, remotes = true, gui = false,
+            prompts = false, player = true, callsites = true, strings = false, assets = false, gameinfo = true, require_unloaded = false, saveinstance = false },
+        Standar = { instances = true, tags = true, scripts = true, modules_return = true, senv = true, gc = true, remotes = true, gui = true,
+            prompts = true, player = true, callsites = true, strings = true, assets = true, gameinfo = true, require_unloaded = false, saveinstance = false },
+        Penuh = { instances = true, tags = true, scripts = true, modules_return = true, senv = true, gc = true, remotes = true, gui = true,
+            prompts = true, player = true, callsites = true, strings = true, assets = true, gameinfo = true, require_unloaded = false, saveinstance = false },
+    }
+    local modGrid
+    local function buildModules()
+        if modGrid then modGrid:Destroy() end
+        modGrid = new("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, LayoutOrder = 100 }, mdBody)
+        new("UIGridLayout", { CellSize = UDim2.new(0.5, -3, 0, 28), CellPadding = UDim2.fromOffset(6, 5), SortOrder = Enum.SortOrder.LayoutOrder }, modGrid)
+        for _, m in ipairs(MODS) do
+            toggle(modGrid, m[2], function() return CFG.Modules[m[1]] end, function(v) CFG.Modules[m[1]] = v end, m[3])
         end
-        if not CAN_WRITE then return end
-        dumpBtn.Text, dumpBtn.BackgroundColor3 = "STOP DUMP", T.bad
-        task.spawn(function()
-            D.run()
-            if dumpBtn.Parent then dumpBtn.Text, dumpBtn.BackgroundColor3 = "MULAI DUMP", T.accent end
-        end)
-    end, { Size = UDim2.new(1, 0, 0, 36), BackgroundColor3 = CAN_WRITE and T.accent or T.off, TextColor3 = T.bg, Font = Enum.Font.GothamBold }))
-    ordered(dp, button(dp, "BANDINGKAN DENGAN DUMP SEBELUMNYA", function()
-        if D.running then return end
-        setStatus("membandingkan dump...", nil)
-        task.spawn(function()
-            local okd = D.diffLatest()
-            setStatus(okd and "diff selesai -> diff_vs_prev.txt" or "diff tidak dibuat (lihat Logs)", nil, okd and T.accent or T.warn)
-        end)
-    end, { Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = T.blue, TextColor3 = T.bg, Font = Enum.Font.GothamBold, TextSize = 12 }))
+        toggle(modGrid, "Decompile penuh", function() return CFG.DecompileScripts end, function(v) CFG.DecompileScripts = v end, CAP.decompile ~= nil)
+        toggle(modGrid, "XRef remote-script", function() return CFG.XRef end, function(v) CFG.XRef = v end)
+        toggle(modGrid, "Cache decompile", function() return CFG.DecompileCache end, function(v) CFG.DecompileCache = v end,
+            CAP.getscripthash ~= nil and CAP.isfile ~= nil and CAP.readfile ~= nil)
+        toggle(modGrid, "Auto-diff dump lama", function() return CFG.AutoDiff end, function(v) CFG.AutoDiff = v end, CAP.listfiles ~= nil and CAP.readfile ~= nil)
+        toggle(modGrid, "Bytecode mentah", function() return CFG.DumpBytecode end, function(v) CFG.DumpBytecode = v end, CAP.getscriptbytecode ~= nil)
+        toggle(modGrid, "Sertakan CoreGui", function() return CFG.DumpCore end, function(v) CFG.DumpCore = v end)
+    end
+    local function applyPreset(name)
+        local p = PRESETS[name]
+        if not p then return end
+        for k, v in next, p do CFG.Modules[k] = v end
+        buildModules()
+        saveSettings()
+        setStatus("preset modul: " .. name, nil, T.accent)
+    end
+    btnRow(mdBody, {
+        { "Cepat", function() applyPreset("Cepat") end },
+        { "Standar", function() applyPreset("Standar") end },
+        { "Penuh", function() applyPreset("Penuh") end },
+    }, 28)
+    buildModules()
 
-    -------------------------------------------------- Live
-    local lv = new("Frame", { Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, Visible = false }, content)
-    -- panel kontrol sekarang bisa di-scroll sendiri (tingginya dibatasi, sisanya buat feed) supaya ga nutupin feed di layar kecil
-    local ctl = new("ScrollingFrame", {
-        Size = UDim2.new(1, 0, 0, 200), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 6,
-        CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollingDirection = Enum.ScrollingDirection.Y,
-        ScrollingEnabled = true, Active = true, ElasticBehavior = Enum.ElasticBehavior.Never,
-    }, lv)
-    local ctlLayout = new("UIListLayout", { Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder }, ctl)
-    new("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8), PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8) }, ctl)
-    -- toggle dua kolom supaya feed tetap lega
-    local tgrid = ordered(ctl, new("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1 }, ctl))
-    new("UIGridLayout", { CellSize = UDim2.new(0.5, -3, 0, 26), CellPadding = UDim2.fromOffset(6, 4), SortOrder = Enum.SortOrder.LayoutOrder }, tgrid)
+    ---------------------------------------------------------------- 5. live monitor (order 50)
+    local lvBody = accordion("live", "Live monitor", false, 50, "spy + feed")
+    local tgrid = ordered(lvBody, new("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1 }, lvBody))
+    new("UIGridLayout", { CellSize = UDim2.new(0.5, -3, 0, 28), CellPadding = UDim2.fromOffset(6, 5), SortOrder = Enum.SortOrder.LayoutOrder }, tgrid)
     toggle(tgrid, "Spy remote (IN+OUT)", function() return CFG.Live.remotes end, function(v) CFG.Live.remotes = v end)
     toggle(tgrid, "Value + attribute", function() return CFG.Live.values end, function(v) CFG.Live.values = v end)
     toggle(tgrid, "Humanoid props", function() return CFG.Live.props end, function(v) CFG.Live.props = v end)
-    toggle(tgrid, "Spawn / hapus instance", function() return CFG.Live.instances end, function(v) CFG.Live.instances = v end)
+    toggle(tgrid, "Spawn / hapus", function() return CFG.Live.instances end, function(v) CFG.Live.instances = v end)
     toggle(tgrid, "Return InvokeServer", function() return CFG.Live.returns end, function(v) CFG.Live.returns = v end, CAP.hookmetamethod ~= nil or CAP.hookfunction ~= nil)
-    toggle(tgrid, "Hook fungsi langsung", function() return CFG.Live.hookfn end, function(v) CFG.Live.hookfn = v end, CAP.hookfunction ~= nil)
+    toggle(tgrid, "Hook fungsi", function() return CFG.Live.hookfn end, function(v) CFG.Live.hookfn = v end, CAP.hookfunction ~= nil)
     toggle(tgrid, "Hook OnClientInvoke", function() return CFG.Live.invokes end, function(v) CFG.Live.invokes = v end, CAP.hookfunction ~= nil and CAP.getcallbackvalue ~= nil)
-    local fbox = ordered(ctl, new("TextBox", {
-        Size = UDim2.new(1, 0, 0, 28), BackgroundColor3 = T.panel, TextColor3 = T.text,
-        PlaceholderText = "filter path: kata,kata  (awali - untuk kecualikan: -spam)", PlaceholderColor3 = T.dim,
-        Text = "", Font = Enum.Font.Gotham, TextSize = 12, ClearTextOnFocus = false, BorderSizePixel = 0,
-        TextXAlignment = Enum.TextXAlignment.Left,
-    }, ctl))
-    corner(fbox)
-    new("UIPadding", { PaddingLeft = UDim.new(0, 10) }, fbox)
+    local fbox = box(lvBody, "filter path: kata,kata  (awali - untuk kecualikan: -spam)")
     do
         local F = CFG.LiveFilter
         if type(F) == "table" then
@@ -3681,70 +3959,23 @@ function UI.build()
         saveSettings()
         setStatus(("filter live: %d include, %d exclude"):format(#inc, #exc), nil, T.accent)
     end)
-    local brow = ordered(ctl, new("Frame", { Size = UDim2.new(1, 0, 0, 28), BackgroundTransparency = 1 }, ctl))
-    new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 4) }, brow)
-    local paused = false
+    local paused, feedFrame = false, nil
     local liveBtn, pauseBtn
-    liveBtn = button(brow, "MULAI", function()
-        if L.on then
-            L.stop()
-            liveBtn.Text, liveBtn.BackgroundColor3 = "MULAI", T.accent
-        else
-            L.start()
-            if L.on then liveBtn.Text, liveBtn.BackgroundColor3 = "STOP", T.bad end
-        end
-    end, { Size = UDim2.new(0.2, -3, 1, 0), BackgroundColor3 = T.accent, TextColor3 = T.bg, TextSize = 12, Font = Enum.Font.GothamBold })
-    pauseBtn = button(brow, "Pause UI", function()
-        paused = not paused
-        pauseBtn.Text = paused and "Lanjut UI" or "Pause UI"
-    end, { Size = UDim2.new(0.2, -3, 1, 0), TextSize = 12 })
-    local feedFrame
-    button(brow, "Bersihkan", function()
-        for _, c in ipairs(feedFrame:GetChildren()) do if c:IsA("TextButton") then c:Destroy() end end
-    end, { Size = UDim2.new(0.2, -3, 1, 0), TextSize = 12 })
-    button(brow, "Unmute", function()
-        L.muted, L.thr, L.dropTotal = {}, {}, 0
-        setStatus("abaikan + throttle dibersihkan", nil, T.accent)
-    end, { Size = UDim2.new(0.2, -3, 1, 0), TextSize = 12 })
-    button(brow, "Simpan", function()
-        task.spawn(function()
-            L.flushNow()
-            setStatus("log + remote_stats + katalog disimpan", nil, T.accent)
-        end)
-    end, { Size = UDim2.new(0.2, -3, 1, 0), TextSize = 12, BackgroundColor3 = T.blue, TextColor3 = T.bg })
-    local statLbl = ordered(ctl, label(ctl, "live belum aktif | log: live/events_<jam>.log + .jsonl + remote_stats", { Size = UDim2.new(1, 0, 0, 16), TextSize = 11, TextColor3 = T.dim, Font = Enum.Font.Code, TextWrapped = false }))
+    local lrow = btnRow(lvBody, {
+        { "MULAI", startLive, { BackgroundColor3 = T.accent, TextColor3 = T.bg, Font = Enum.Font.GothamBold } },
+        { "Pause UI", function() paused = not paused pauseBtn.Text = paused and "Lanjut UI" or "Pause UI" end },
+        { "Bersihkan", function()
+            for _, c in ipairs(feedFrame:GetChildren()) do if c:IsA("TextButton") then c:Destroy() end end
+        end },
+        { "Unmute", function()
+            L.muted, L.thr, L.dropTotal = {}, {}, 0
+            setStatus("abaikan + throttle dibersihkan", nil, T.accent)
+        end },
+    }, 28)
+    liveBtn, pauseBtn = lrow[1], lrow[2]
+    local statLbl = ordered(lvBody, label(lvBody, "live belum aktif | log: live/events_<jam>.log + .jsonl + remote_stats", { Size = UDim2.new(1, 0, 0, 16), TextSize = 10, TextColor3 = T.dim, Font = Enum.Font.Code, TextWrapped = false, TextTruncate = Enum.TextTruncate.AtEnd }))
+    feedFrame = listBox(lvBody, 230)
 
-    feedFrame = new("ScrollingFrame", {
-        Size = UDim2.new(1, -16, 1, -250), Position = UDim2.new(0, 8, 0, 210), BackgroundColor3 = T.panel, BorderSizePixel = 0,
-        ScrollBarThickness = 6, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
-        ScrollingEnabled = true, ScrollingDirection = Enum.ScrollingDirection.Y, Active = true,
-        ElasticBehavior = Enum.ElasticBehavior.Never,
-    }, lv)
-    corner(feedFrame)
-    new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 1) }, feedFrame)
-    new("UIPadding", { PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4), PaddingTop = UDim.new(0, 4) }, feedFrame)
-    ORD[feedFrame] = 0
-    -- 6 tombol aksi: grid 3 x 2
-    local actRow = new("Frame", { Size = UDim2.new(1, -16, 0, 56), Position = UDim2.new(0, 8, 1, -62), BackgroundTransparency = 1 }, lv)
-    new("UIGridLayout", { CellSize = UDim2.new(1 / 3, -3, 0, 26), CellPadding = UDim2.fromOffset(4, 4), SortOrder = Enum.SortOrder.LayoutOrder }, actRow)
-    pages.live = lv
-
-    -- feed mengisi sisa ruang di bawah panel kontrol (tinggi panel berubah mengikuti isi)
-    local function relayout()
-        local pageH = lv.AbsoluteSize.Y
-        if pageH < 100 then return end
-        local want = ctlLayout.AbsoluteContentSize.Y + 16
-        local h = math.clamp(want, 60, math.max(60, math.floor(pageH * 0.42)))
-        ctl.Size = UDim2.new(1, 0, 0, h)
-        local y = h + 4
-        feedFrame.Position = UDim2.fromOffset(8, y)
-        feedFrame.Size = UDim2.new(1, -16, 1, -(y + 70))
-    end
-    ctlLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(relayout)
-    lv:GetPropertyChangedSignal("AbsoluteSize"):Connect(relayout)
-    task.defer(relayout)
-
-    -- baris feed bisa dipilih; tombol aksi bekerja pada baris terpilih
     local sel, selRow
     local function setSel(e, row)
         if selRow and selRow.Parent then selRow.BackgroundTransparency = 1 end
@@ -3757,20 +3988,22 @@ function UI.build()
         setStatus("pilih event dulu (tap barisnya)", nil, T.warn)
         return false
     end
-    button(actRow, "Detail", function()
+    local actGrid = ordered(lvBody, new("Frame", { Size = UDim2.new(1, 0, 0, 56), BackgroundTransparency = 1 }, lvBody))
+    new("UIGridLayout", { CellSize = UDim2.new(1 / 3, -4, 0, 26), CellPadding = UDim2.fromOffset(6, 4), SortOrder = Enum.SortOrder.LayoutOrder }, actGrid)
+    button(actGrid, "Detail", function()
         if need() then copy(sel.detail, "detail disalin") end
     end, { TextSize = 12 })
-    button(actRow, "Kode", function()
+    button(actGrid, "Kode", function()
         if not need() then return end
         local okc, code = pcall(L.toCode, sel)
         if okc then copy(code, "kode Lua disalin") else setStatus("gagal membuat kode", nil, T.bad) end
     end, { TextSize = 12 })
-    button(actRow, "Replay", function()
+    button(actGrid, "Replay", function()
         if not need() then return end
         local okr, msg = L.replay(sel)
         setStatus(msg or "", nil, okr and T.accent or T.warn)
     end, { TextSize = 12 })
-    button(actRow, "Block", function()
+    button(actGrid, "Block", function()
         if not need() then return end
         local on, p = L.toggleBlock(sel)
         if on == nil then
@@ -3779,12 +4012,12 @@ function UI.build()
             setStatus((on and "BLOCK aktif (selama Live jalan): " or "block dilepas: ") .. p, nil, on and T.bad or T.accent)
         end
     end, { TextSize = 12 })
-    button(actRow, "Abaikan path", function()
+    button(actGrid, "Abaikan path", function()
         if not need() then return end
         local p = L.ignore(sel)
         setStatus(p and ("diabaikan (Unmute untuk batal): " .. p) or "tidak bisa diabaikan", nil, p and T.accent or T.warn)
     end, { TextSize = 12 })
-    button(actRow, "Fokus path ini", function()
+    button(actGrid, "Fokus path", function()
         if not need() then return end
         local p = L.focus(sel)
         if p then
@@ -3798,8 +4031,7 @@ function UI.build()
         local feed = L.feed
         if #feed == 0 then return end
         L.feed = {}
-        if paused then return end
-        -- auto-scroll cuma kalau kamu memang lagi di dasar feed; kalau udah scroll ke atas, posisi dibiarin
+        if paused or not panelOpen then return end
         local function gap() return feedFrame.AbsoluteCanvasSize.Y - feedFrame.AbsoluteWindowSize.Y - feedFrame.CanvasPosition.Y end
         local stick = gap() <= 40
         for i = math.max(1, #feed - CFG.LiveFeedPerTick + 1), #feed do
@@ -3821,43 +4053,16 @@ function UI.build()
         end
         if stick then
             feedFrame.CanvasPosition = Vector2.new(0, 1e6)
-        elseif removed > 0 then   -- baris lama di atas dibuang: geser biar yang lagi dibaca ga loncat
+        elseif removed > 0 then
             local p = feedFrame.CanvasPosition
             feedFrame.CanvasPosition = Vector2.new(0, math.max(0, p.Y - removed))
         end
     end
-    task.spawn(function()
-        while not APP.dead do
-            task.wait(0.25)
-            pcall(pumpFeed)
-            if L.on or next(L.stats) then
-                statLbl.Text = ("OUT %d | IN %d | RET %d | VAL %d | ATR %d | PRP %d | watch %d | q-drop %d | throttle %d | ignore %d"):format(
-                    L.stats.OUT or 0, L.stats["IN "] or 0, L.stats.RET or 0, L.stats.VAL or 0, L.stats.ATR or 0, L.stats.PRP or 0,
-                    L.watchN, L.dropped, L.dropTotal, (function() local n = 0 for _ in next, L.muted do n += 1 end return n end)())
-            end
-        end
-    end)
 
-    -------------------------------------------------- Cari
-    local sr = new("Frame", { Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, Visible = false }, content)
-    local qbox = new("TextBox", {
-        Size = UDim2.new(1, -16, 0, 30), Position = UDim2.fromOffset(8, 8), BackgroundColor3 = T.panel, TextColor3 = T.text,
-        PlaceholderText = "cari: nama / kelas / isi script / konstanta (min 2 huruf)", PlaceholderColor3 = T.dim, Text = "",
-        Font = Enum.Font.Gotham, TextSize = 12, ClearTextOnFocus = false, BorderSizePixel = 0, TextXAlignment = Enum.TextXAlignment.Left,
-    }, sr)
-    corner(qbox)
-    new("UIPadding", { PaddingLeft = UDim.new(0, 10) }, qbox)
-    local srow = new("Frame", { Size = UDim2.new(1, -16, 0, 28), Position = UDim2.fromOffset(8, 44), BackgroundTransparency = 1 }, sr)
-    new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 4) }, srow)
-    local resFrame = new("ScrollingFrame", {
-        Size = UDim2.new(1, -16, 1, -86), Position = UDim2.fromOffset(8, 78), BackgroundColor3 = T.panel, BorderSizePixel = 0,
-        ScrollBarThickness = 3, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
-    }, sr)
-    corner(resFrame)
-    new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 2) }, resFrame)
-    new("UIPadding", { PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4), PaddingTop = UDim.new(0, 4) }, resFrame)
-    ORD[resFrame] = 0
-
+    ---------------------------------------------------------------- 6. cari (order 70)
+    local srBody = accordion("search", "Cari + hasil", false, 70, "instance / remote / source / gc")
+    local qbox = box(srBody, "cari: nama / kelas / isi script / konstanta (min 2). Source: re:pola")
+    local resFrame
     local function renderResults(list)
         for _, c in ipairs(resFrame:GetChildren()) do if c:IsA("GuiObject") then c:Destroy() end end
         ORD[resFrame] = 0
@@ -3872,12 +4077,11 @@ function UI.build()
         end
         resFrame.CanvasPosition = Vector2.new(0, 0)
     end
-
     local searching = false
     local function runSearch(mode)
         if searching then return end
-        local q = qbox.Text:lower():match("^%s*(.-)%s*$")
-        if #q < 2 then
+        local raw = qbox.Text:match("^%s*(.-)%s*$")
+        if #raw < 2 then
             setStatus("isi minimal 2 huruf", nil, T.warn)
             return
         end
@@ -3885,14 +4089,25 @@ function UI.build()
             setStatus("scan belum selesai", nil, T.warn)
             return
         end
+        local plus = ENV.DumperPP_Plus
+        local fn
+        if mode == "attr" or mode == "val" or mode == "evt" then
+            if not plus then setStatus("Plus tidak aktif", nil, T.warn) return end
+            fn = function() return plus.Search(mode, raw) end
+        elseif mode == "src" and raw:sub(1, 3) == "re:" and plus then
+            fn = function() return plus.Search("src", raw) end
+        else
+            local f = SR[mode]
+            fn = function() return f(raw:lower(), CFG.SearchMax) end
+        end
         searching = true
         setStatus("mencari (" .. mode .. ")...", nil)
         task.spawn(function()
-            local ok, res, err = pcall(SR[mode], q, CFG.SearchMax)
+            local ok, res, err = pcall(fn)
             searching = false
             if not ok then
                 LOG.add("error", "cari: " .. tostring(res))
-                setStatus("pencarian gagal (lihat Logs)", nil, T.bad)
+                setStatus("pencarian gagal (lihat Log)", nil, T.bad)
                 return
             end
             if not res then
@@ -3903,38 +4118,45 @@ function UI.build()
             setStatus(("%d hasil | tap baris = salin"):format(#res), 1, T.accent)
         end)
     end
-    button(srow, "Instance", function() runSearch("inst") end, { Size = UDim2.new(0.25, -3, 1, 0), TextSize = 12 })
-    button(srow, "Remote", function() runSearch("remote") end, { Size = UDim2.new(0.25, -3, 1, 0), TextSize = 12 })
-    button(srow, "Source", function() runSearch("src") end, { Size = UDim2.new(0.25, -3, 1, 0), TextSize = 12, BackgroundColor3 = T.accent, TextColor3 = T.bg })
-    button(srow, "GC", function() runSearch("gc") end, { Size = UDim2.new(0.25, -3, 1, 0), TextSize = 12, BackgroundColor3 = T.blue, TextColor3 = T.bg })
+    btnRow(srBody, {
+        { "Instance", function() runSearch("inst") end },
+        { "Remote", function() runSearch("remote") end },
+        { "Source", function() runSearch("src") end, { BackgroundColor3 = T.accent, TextColor3 = T.bg } },
+        { "GC", function() runSearch("gc") end, { BackgroundColor3 = T.blue, TextColor3 = T.bg } },
+    }, 28)
+    btnRow(srBody, {
+        { "Attribute", function() runSearch("attr") end },
+        { "Value", function() runSearch("val") end, { BackgroundColor3 = T.blue, TextColor3 = T.bg } },
+        { "Riwayat live", function() runSearch("evt") end, { BackgroundColor3 = T.warn, TextColor3 = T.bg } },
+    }, 28)
     qbox.FocusLost:Connect(function(enter) if enter then runSearch("inst") end end)
+    resFrame = listBox(srBody, 230)
 
-    -------------------------------------------------- Logs
-    local lg = new("Frame", { Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, Visible = false }, content)
-    local lrow = new("Frame", { Size = UDim2.new(1, -16, 0, 28), Position = UDim2.fromOffset(8, 8), BackgroundTransparency = 1 }, lg)
-    new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 4) }, lrow)
-    button(lrow, "Salin path", function()
-        if W.root then copy("workspace/" .. W.root, "path disalin") end
-    end, { Size = UDim2.new(0.34, -3, 1, 0), TextSize = 12 })
-    button(lrow, "Salin log", function()
-        local t = {}
-        for _, e in ipairs(LOG.lines) do t[#t + 1] = e.text end
-        copy(table.concat(t, "\n"), "log disalin")
-    end, { Size = UDim2.new(0.33, -3, 1, 0), TextSize = 12 })
-    button(lrow, "Rescan", function() doRescan() end, { Size = UDim2.new(0.33, -3, 1, 0), TextSize = 12 })
-    local logFrame = new("ScrollingFrame", {
-        Size = UDim2.new(1, -16, 1, -48), Position = UDim2.fromOffset(8, 42), BackgroundColor3 = T.panel, BorderSizePixel = 0,
-        ScrollBarThickness = 3, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
-    }, lg)
-    corner(logFrame)
-    new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }, logFrame)
-    new("UIPadding", { PaddingLeft = UDim.new(0, 6), PaddingTop = UDim.new(0, 4) }, logFrame)
-    ORD[logFrame] = 0
+    ---------------------------------------------------------------- 7. log (order 80)
+    local lgBody = accordion("log", "Log", false, 80, "sesi")
+    btnRow(lgBody, {
+        { "Salin path", function() if W.root then copy("workspace/" .. W.root, "path disalin") end end },
+        { "Salin log", function()
+            local t = {}
+            for _, e in ipairs(LOG.lines) do t[#t + 1] = e.text end
+            copy(table.concat(t, "\n"), "log disalin")
+        end },
+    }, 28)
+    local logFrame = listBox(lgBody, 190)
+    local logRows = 0
     local function addLogRow(e)
         ordered(logFrame, label(logFrame, e.text, {
             Size = UDim2.new(1, -8, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Font = Enum.Font.Code, TextSize = 11,
             TextColor3 = e.level == "error" and T.bad or (e.level == "warn" and T.warn or T.text),
         }))
+        logRows = logRows + 1
+        if logRows > 300 then
+            local oldest, oldestOrder = nil, math.huge
+            for _, c in ipairs(logFrame:GetChildren()) do
+                if c:IsA("TextLabel") and c.LayoutOrder < oldestOrder then oldest, oldestOrder = c, c.LayoutOrder end
+            end
+            if oldest then oldest:Destroy() logRows = logRows - 1 end
+        end
         logFrame.CanvasPosition = Vector2.new(0, 1e6)
     end
     for _, e in ipairs(LOG.lines) do addLogRow(e) end
@@ -3943,8 +4165,8 @@ function UI.build()
         if e.level == "error" then setStatus(e.text, nil, T.bad) end
     end
 
-    -------------------------------------------------- overview content + rescan
-    local function fillOverview()
+    ---------------------------------------------------------------- isi ringkasan + rescan
+    fillOverview = function()
         local I = SCAN.info
         local lines = {
             ("<b>%s</b>"):format(W.gname),
@@ -3969,9 +4191,8 @@ function UI.build()
         end
         capLbl.Text = "<b>Kemampuan executor:</b> " .. table.concat(parts, "  ")
     end
-
     doRescan = function()
-        if SCAN.busy or D.running then return end
+        if SCAN.busy or D.running or FA.running then return end
         task.spawn(function()
             local ok, err = pcall(S.run, function(f, t) setStatus(t, f) end)
             if not ok then LOG.add("error", "scan: " .. tostring(err)) end
@@ -3981,18 +4202,63 @@ function UI.build()
             setStatus("scan selesai", 1, T.accent)
         end)
     end
-    ordered(ov, button(ov, "RESCAN MAP", function() doRescan() end, { Size = UDim2.new(1, 0, 0, 32), BackgroundColor3 = T.blue, TextColor3 = T.bg, Font = Enum.Font.GothamBold }))
+    bigButton(ovBody, "RESCAN MAP", function() doRescan() end, { BackgroundColor3 = T.blue, TextColor3 = T.bg, Font = Enum.Font.GothamBold })
 
-    addTab("ov", "Overview", ov)
-    addTab("dump", "Dump", dp)
-    addTab("live", "Live", lv)
-    addTab("search", "Cari", sr)
-    addTab("logs", "Logs", lg)
+    ---------------------------------------------------------------- loop status (chip, tombol, feed, badge)
+    local function syncState()
+        setChip("scan", SCAN.busy and T.warn or (SCAN.done and T.accent or T.off), SCAN.busy and "Scan..." or "Scan")
+        setChip("dump", D.running and T.blue or T.off, D.running and "Dump..." or "Dump")
+        setChip("live", L.on and T.accent or T.off, "Live")
+        setChip("plus", ENV.DumperPP_Plus and T.accent or T.off, "Plus")
+        setChip("acd", ENV.DumperPP_ACD and T.accent or T.off, "ACD")
+        if CAN_WRITE then
+            dumpBtn.Text = D.running and "STOP DUMP" or "MULAI DUMP"
+            dumpBtn.BackgroundColor3 = D.running and T.bad or T.blue
+        end
+        liveBtn2.Text = L.on and "LIVE: STOP" or "LIVE: MULAI"
+        liveBtn2.BackgroundColor3 = L.on and T.bad or T.accent
+        liveBtn.Text = L.on and "STOP" or "MULAI"
+        liveBtn.BackgroundColor3 = L.on and T.bad or T.accent
+        faBtn.Text = FA.running and "STOP FULL AUTO" or "FULL AUTO (scan > dump > analisis > anticheat)"
+        faBtn.BackgroundColor3 = FA.running and T.bad or T.accent
+        local busy = L.on or D.running or SCAN.busy or FA.running
+        badge.Visible = busy and true or false
+        badge.BackgroundColor3 = L.on and T.accent or T.warn
+        hdot.BackgroundColor3 = busy and T.warn or T.accent
+    end
+    task.spawn(function()
+        while not APP.dead do
+            task.wait(0.25)
+            pcall(pumpFeed)
+            pcall(syncState)
+            if panelOpen and (L.on or next(L.stats)) then
+                statLbl.Text = ("OUT %d | IN %d | RET %d | VAL %d | ATR %d | PRP %d | watch %d | drop %d | thr %d | ign %d"):format(
+                    L.stats.OUT or 0, L.stats["IN "] or 0, L.stats.RET or 0, L.stats.VAL or 0, L.stats.ATR or 0, L.stats.PRP or 0,
+                    L.watchN, L.dropped, L.dropTotal, (function() local n = 0 for _ in next, L.muted do n += 1 end return n end)())
+            end
+        end
+    end)
+
+    ---------------------------------------------------------------- API untuk add-on (Plus / ACD menempel di halaman yang sama)
+    APP.Panel = {
+        T = T,
+        say = setStatus,
+        copy = copy,
+        show = function(list)
+            renderResults(list)
+            if secs.search then secs.search(true) end
+        end,
+        section = function(key, title, defaultOpen, order, hint) return accordion(key, title, defaultOpen, order or 90, hint) end,
+        row = btnRow,
+        button = bigButton,
+        box = box,
+        open = function(v) setOpen(v ~= false) end,
+    }
+
     fillOverview()
     buildSystems()
     refreshScope()
-    showPage("dump")
-    setStatus(("siap | %d sistem | RightControl = sembunyi"):format(#SCAN.systems), 0)
+    setStatus(("siap | %d sistem | tombol D+ / %s = buka-tutup"):format(#SCAN.systems, tostring(CFG.UIKey)), 0)
 
     gui.Parent = (CAP.gethui and CAP.gethui()) or CoreGui
 end
@@ -4011,6 +4277,8 @@ end
 function APP.LiveStart() return L.start() end
 function APP.LiveStop() return L.stop() end
 function APP.LiveSave() return L.flushNow() end
+function APP.LiveStats() return L.rstat end
+function APP.LiveOn() return L.on == true end
 APP.CFG, APP.SCAN, APP.INDEX, APP.LIVE, APP.SRC = CFG, SCAN, INDEX, L, SRC
 
 task.spawn(function()
@@ -5217,103 +5485,59 @@ end
 
 local function buildUI(app)
     local t0 = os.clock()
-    while P.alive and P.app == app and not (app.gui and app.gui.Parent) and os.clock() - t0 < 180 do task.wait(0.25) end
-    if not (P.alive and P.app == app and app.gui and app.gui.Parent) then return end
+    while P.alive and P.app == app and not app.Panel and os.clock() - t0 < 180 do task.wait(0.25) end
+    if not (P.alive and P.app == app and app.Panel) then return end
 
-    local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(800, 600)
-    local WW, HH = math.min(360, vp.X - 20), math.min(560, vp.Y - 40)
-    local root = new("Frame", {
-        Name = "Plus", Size = UDim2.fromOffset(WW, HH), Position = UDim2.new(1, -WW - 12, 0, 48),
-        BackgroundColor3 = T.bg, BorderSizePixel = 0, ClipsDescendants = true, Active = true,
-    }, app.gui)
-    round(root, 10)
-    new("UIStroke", { Color = T.accent, Thickness = 1, Transparency = 0.5 }, root)
-    P.ui = root
-
-    local title = new("Frame", { Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = T.panel, BorderSizePixel = 0 }, root)
-    label(title, "Dumper++ Plus v" .. VERSION, {
-        Size = UDim2.new(1, -80, 1, 0), Position = UDim2.fromOffset(10, 0), Font = Enum.Font.GothamBold, TextSize = 13,
-    })
-    local body = new("Frame", { Size = UDim2.new(1, 0, 1, -30), Position = UDim2.fromOffset(0, 30), BackgroundTransparency = 1 }, root)
-    local collapsed = false
-    btn(title, "-", function()
-        collapsed = not collapsed
-        body.Visible = not collapsed
-        root.Size = collapsed and UDim2.fromOffset(WW, 30) or UDim2.fromOffset(WW, HH)
-    end, { Size = UDim2.fromOffset(26, 20), Position = UDim2.new(1, -62, 0.5, -10) })
-    btn(title, "x", function() P.Destroy() end, {
-        Size = UDim2.fromOffset(26, 20), Position = UDim2.new(1, -32, 0.5, -10), BackgroundColor3 = T.bad,
-    })
-
-    local dragging, dragStart, startPos
-    title.InputBegan:Connect(function(i)
-        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-            dragging, dragStart, startPos = true, i.Position, root.Position
-            i.Changed:Connect(function()
-                if i.UserInputState == Enum.UserInputState.End then dragging = false end
-            end)
-        end
-    end)
-    if UIS then
-        P.uiConns[#P.uiConns + 1] = UIS.InputChanged:Connect(function(i)
-            if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
-                local d = i.Position - dragStart
-                root.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
-            end
-        end)
-    end
-
-    local status = label(body, "siap", {
-        Size = UDim2.new(1, -16, 0, 20), Position = UDim2.new(0, 8, 1, -24), Font = Enum.Font.Code, TextSize = 11,
-    })
-    local function say(text, color)
-        status.Text = tostring(text)
-        status.TextColor3 = color or T.text
-    end
-    local function copy(text, okMsg)
-        if not ENV.setclipboard then
-            say("executor tanpa setclipboard", T.warn)
-            return
-        end
-        pcall(ENV.setclipboard, text)
-        say(okMsg or "disalin ke clipboard", T.accent)
-    end
+    local PN = app.Panel
+    local TT = PN.T
+    local body = PN.section("plus", "Analisis  |  Plus v" .. VERSION, false, 60, "trace + protokol + penanda")
+    P.ui = body.Parent   -- detach() menghapus seluruh section
+    local say, copy = PN.say, PN.copy
 
     -- toggle: stack trace + script baru
-    local function mkToggle(txt, key, x)
-        local b
-        local function paint()
-            local on = P.cfg[key]
-            b.Text = ("%s: %s"):format(txt, on and "ON" or "OFF")
-            b.BackgroundColor3 = on and T.accent or T.off
-            b.TextColor3 = on and T.bg or T.text
-        end
-        b = btn(body, "", function()
-            P.cfg[key] = not P.cfg[key]
-            paint()
-        end, { Size = UDim2.new(0.5, -11, 0, 26), Position = UDim2.new(x, x == 0 and 8 or 3, 0, 8) })
-        paint()
+    local function paint(b, txt, key)
+        local on = P.cfg[key]
+        b.Text = ("%s: %s"):format(txt, on and "ON" or "OFF")
+        b.BackgroundColor3 = on and TT.accent or TT.off
+        b.TextColor3 = on and TT.bg or TT.text
     end
-    mkToggle("Stack trace", "trace", 0)
-    mkToggle("Script baru", "newscripts", 0.5)
+    local tg = PN.row(body, {
+        { "", function(b) P.cfg.trace = not P.cfg.trace paint(b, "Stack trace", "trace") end },
+        { "", function(b) P.cfg.newscripts = not P.cfg.newscripts paint(b, "Script baru", "newscripts") end },
+    }, 28)
+    paint(tg[1], "Stack trace", "trace")
+    paint(tg[2], "Script baru", "newscripts")
 
     -- penanda
-    local mbox = box(body, "penanda: mis. 'tekan serang', lalu Tandai", {
-        Size = UDim2.new(0.68, -8, 0, 28), Position = UDim2.fromOffset(8, 42),
-    })
-    btn(body, "Tandai", function()
-        local ok, msg = P.Mark(mbox.Text)
-        if ok then
-            say("penanda ditulis ke log live", T.accent)
-            mbox.Text = ""
-        else
-            say(msg or "gagal", T.warn)
-        end
-    end, { Size = UDim2.new(0.32, -8, 0, 28), Position = UDim2.new(0.68, 0, 0, 42), BackgroundColor3 = T.blue, TextColor3 = T.bg })
+    local mbox = PN.box(body, "penanda: mis. 'tekan serang', lalu Tandai")
+    PN.row(body, {
+        { "Tandai", function()
+            local ok, msg = P.Mark(mbox.Text)
+            if ok then
+                say("penanda ditulis ke log live", TT.accent)
+                mbox.Text = ""
+            else
+                say(msg or "gagal", TT.warn)
+            end
+        end, { BackgroundColor3 = TT.blue, TextColor3 = TT.bg } },
+        { "Laporan penanda", function()
+            local rep, err = P.MarkerReport(app)
+            if not rep then
+                say(tostring(err), TT.warn)
+                return
+            end
+            if CAN_WRITE then save("marker_report.md", rep) end
+            copy(rep, CAN_WRITE and "laporan tersimpan + disalin" or "laporan disalin")
+        end },
+        { "Reset timeline", function()
+            P.tl, P.tlN = {}, 0
+            say("timeline dikosongkan", TT.accent)
+        end },
+    }, 28)
 
     -- analisis penuh
     local busy = false
-    btn(body, "ANALISIS PENUH (protokol + graf + obfuscation)", function(b)
+    PN.button(body, "ANALISIS PENUH (protokol + graf + obfuscation)", function(b)
         if busy then return end
         busy = true
         local old = b.Text
@@ -5323,99 +5547,15 @@ local function buildUI(app)
             busy = false
             b.Text = old
             if not ok then
-                say("analisis gagal: " .. tostring(res), T.bad)
+                say("analisis gagal: " .. tostring(res), TT.bad)
             elseif not res then
-                say(tostring(err), T.warn)
+                say(tostring(err), TT.warn)
             else
-                say(("%d script | %d callsite | %d handler | obf? %d"):format(res.scripts, res.sites, res.handlers, res.obf), T.accent)
+                say(("%d script | %d callsite | %d handler | obf? %d"):format(res.scripts, res.sites, res.handlers, res.obf), TT.accent)
                 if res.dir then copy("workspace/" .. res.dir, nil) end
             end
         end)
-    end, { Size = UDim2.new(1, -16, 0, 30), Position = UDim2.fromOffset(8, 78), BackgroundColor3 = T.accent, TextColor3 = T.bg, Font = Enum.Font.GothamBold })
-
-    -- laporan penanda + reset timeline
-    btn(body, "Laporan penanda", function()
-        local rep, err = P.MarkerReport(app)
-        if not rep then
-            say(tostring(err), T.warn)
-            return
-        end
-        if CAN_WRITE then save("marker_report.md", rep) end
-        copy(rep, CAN_WRITE and "laporan tersimpan + disalin" or "laporan disalin")
-    end, { Size = UDim2.new(0.6, -11, 0, 28), Position = UDim2.fromOffset(8, 114), BackgroundColor3 = T.blue, TextColor3 = T.bg })
-    btn(body, "Reset timeline", function()
-        P.tl, P.tlN = {}, 0
-        say("timeline dikosongkan", T.accent)
-    end, { Size = UDim2.new(0.4, -11, 0, 28), Position = UDim2.new(0.6, 3, 0, 114) })
-
-    -- pencarian
-    local qbox = box(body, "cari (min 2 huruf). Source: re:pola | Live: riwayat remote", {
-        Size = UDim2.new(1, -16, 0, 28), Position = UDim2.fromOffset(8, 148),
-    })
-    local res = new("ScrollingFrame", {
-        Size = UDim2.new(1, -16, 1, -248), Position = UDim2.fromOffset(8, 216), BackgroundColor3 = T.panel, BorderSizePixel = 0,
-        ScrollBarThickness = 4, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
-    }, body)
-    round(res)
-    new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 2) }, res)
-    new("UIPadding", { PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4), PaddingTop = UDim.new(0, 4) }, res)
-
-    local function render(list)
-        for _, c in ipairs(res:GetChildren()) do
-            if c:IsA("TextButton") then c:Destroy() end
-        end
-        for i, r in ipairs(list) do
-            if i > 150 then break end
-            local row = new("TextButton", {
-                LayoutOrder = i, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
-                Text = r.text, TextColor3 = T.text, Font = Enum.Font.Code, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
-                TextWrapped = true, AutoButtonColor = false, BorderSizePixel = 0,
-            }, res)
-            row.Activated:Connect(function()
-                copy(r.copy or r.text, r.copy and "kode disalin" or "baris disalin")
-            end)
-        end
-        res.CanvasPosition = Vector2.new(0, 0)
-    end
-
-    local function runSearch(mode)
-        if busy then return end
-        local raw = qbox.Text:match("^%s*(.-)%s*$")
-        if #raw < 2 then
-            say("isi minimal 2 huruf", T.warn)
-            return
-        end
-        if not app.SCAN.done then
-            say("scan v6 belum selesai", T.warn)
-            return
-        end
-        busy = true
-        say("mencari (" .. mode .. ")...")
-        task.spawn(function()
-            local ok, list, err = pcall(P.Search, mode, raw)
-            busy = false
-            if not ok then
-                say("pencarian gagal: " .. tostring(list), T.bad)
-            elseif not list then
-                say(tostring(err), T.warn)
-            else
-                render(list)
-                say(("%d hasil | tap baris = salin"):format(#list), T.accent)
-            end
-        end)
-    end
-    btn(body, "Source", function() runSearch("src") end, {
-        Size = UDim2.new(0.25, -7, 0, 28), Position = UDim2.new(0, 8, 0, 182), BackgroundColor3 = T.accent, TextColor3 = T.bg,
-    })
-    btn(body, "Attribute", function() runSearch("attr") end, {
-        Size = UDim2.new(0.25, -7, 0, 28), Position = UDim2.new(0.25, 5, 0, 182),
-    })
-    btn(body, "Live", function() runSearch("evt") end, {
-        Size = UDim2.new(0.25, -7, 0, 28), Position = UDim2.new(0.75, -1, 0, 182), BackgroundColor3 = T.warn, TextColor3 = T.bg,
-    })
-    btn(body, "Value", function() runSearch("val") end, {
-        Size = UDim2.new(0.25, -7, 0, 28), Position = UDim2.new(0.5, 2, 0, 182), BackgroundColor3 = T.blue, TextColor3 = T.bg,
-    })
+    end, { Size = UDim2.new(1, 0, 0, 32), BackgroundColor3 = TT.accent, TextColor3 = TT.bg, Font = Enum.Font.GothamBold })
 end
 
 ---------------------------------------------------------------------
@@ -5476,3 +5616,1225 @@ end)
 if not okPlus then
     warn("[Dumper++ Plus] gagal dimuat, Dumper++ v6 tetap jalan: " .. tostring(errPlus))
 end
+
+---------------------------------------------------------------------
+-- 9. ACD — AntiCheat Doctor v9 (add-on: pemburu anticheat + peta server surface)
+---------------------------------------------------------------------
+local okACD, errACD = pcall(function()
+--[[
+    DUMPER++ ACD v9  |  add-on untuk Dumper++ v6 "Overdrive" (Luau / executor)
+
+    Fokus    : (1) menemukan dan me-dump anticheat yang ada DI CLIENT, (2) memetakan
+               "server surface" — bagian server yang bisa diamati / disentuh dari client.
+    Catatan  : kode server murni (ServerScriptService / ServerStorage) tidak pernah dikirim
+               ke client — itu batas engine. Yang bisa dijangkau dari client:
+                 * nilai balik InvokeServer  -> A.HookReturns() menangkapnya
+                 * event server-push         -> OnClientEvent / OnClientInvoke handler
+                 * traffic remote            -> live spy v6 / Plus v8
+               ACD menandai remote yang argumennya sensitif (damage / currency / ...) sebagai
+               kandidat "bocor" kalau server tidak memvalidasi.
+
+    Output   : workspace/DumpPP/ACD/<PlaceId>_<tanggal_jam>/
+                 anticheat_report.md   script ter-flag AC (skor + indikator + remote terkait)
+                 ac_scripts.json       data mentar script ter-flag
+                 ac_remotes.txt        daftar remote yang dipakai script AC
+                 server_surface.md     peta remote: arah, handler, argumen sensitif, flag AC
+                 server_surface.json   data mentah server surface
+                 server_returns.jsonl  nilai balik InvokeServer (saat HookReturns ON)
+    API      : getgenv().DumperPP_ACD = { Scan(progress), ServerSurface(progress),
+                                          HookReturns(on), Report(), Destroy() }
+    Panel    : "AC Doctor" di dalam UI v6 (kiri atas), ikut RightControl.
+]]
+
+local ENV9 = (getgenv and getgenv()) or getfenv()
+local VERSION9 = "9.0"
+
+if type(ENV9.DumperPP_ACD) == "table" and type(ENV9.DumperPP_ACD.Destroy) == "function" then
+    pcall(ENV9.DumperPP_ACD.Destroy)
+end
+
+local A = {
+    alive = true, app = nil, dir = nil,
+    scan = nil, surface = nil, lastReport = nil,
+    hookOn = false, origInvoke = nil, invokeHolder = nil,
+    retBuf = {}, retN = 0, retFlush = nil,
+    ui = nil, uiConns = {},
+}
+ENV9.DumperPP_ACD = A
+
+local Players9 = (function()
+    local ok, s = pcall(function() return game:GetService("Players") end)
+    return ok and s or nil
+end)()
+local CAN_WRITE9 = (ENV9.writefile and ENV9.makefolder and ENV9.appendfile) and true or false
+local UIS9 = (function()
+    local ok, s = pcall(function() return game:GetService("UserInputService") end)
+    return ok and s or nil
+end)()
+
+local function clean9(s) return (tostring(s):gsub("%c", " ")) end
+
+local function path9(inst)
+    local ok, p = pcall(inst.GetFullName, inst)
+    return ok and p or "<?>"
+end
+
+local function dir9()
+    if A.dir then return A.dir end
+    if not CAN_WRITE9 then return nil end
+    local base = ("DumpPP/ACD/%d_%s"):format(game.PlaceId, os.date("%Y%m%d_%H%M%S"))
+    pcall(ENV9.makefolder, "DumpPP")
+    pcall(ENV9.makefolder, "DumpPP/ACD")
+    pcall(ENV9.makefolder, base)
+    A.dir = base
+    return base
+end
+
+local function save9(name, text)
+    local d = dir9()
+    if not d then return false end
+    local ok = pcall(ENV9.writefile, d .. "/" .. name, text)
+    return ok
+end
+
+local function append9(name, text)
+    local d = A.dir
+    if not d then return false end
+    return pcall(ENV9.appendfile, d .. "/" .. name, text)
+end
+
+-- encoder JSON kecil (kunci terurut, array bila t[1] ~= nil)
+local function jstr9(s)
+    return '"' .. (tostring(s):gsub('[%c"\\]', function(c)
+        if c == '"' then return '\\"' end
+        if c == "\\" then return "\\\\" end
+        if c == "\n" then return "\\n" end
+        if c == "\r" then return "\\r" end
+        if c == "\t" then return "\\t" end
+        return ("\\u%04x"):format(c:byte())
+    end)) .. '"'
+end
+local function jval9(v)
+    local t = type(v)
+    if t == "string" then return jstr9(v) end
+    if t == "number" or t == "boolean" then return tostring(v) end
+    if t ~= "table" then return "null" end
+    local n, isArr, keys = #v, false, {}
+    if n > 0 or next(v) == nil then isArr = true else
+        for k in next, v do keys[#keys + 1] = tostring(k) end
+        table.sort(keys)
+    end
+    local out = {}
+    if isArr then
+        for i = 1, n do out[#out + 1] = jval9(v[i]) end
+        return "[" .. table.concat(out, ",") .. "]"
+    end
+    for _, k in ipairs(keys) do
+        out[#out + 1] = jstr9(k) .. ":" .. jval9(v[k])
+    end
+    return "{" .. table.concat(out, ",") .. "}"
+end
+
+local function lineIter9(body, fn)
+    local pos, ln = 1, 0
+    while true do
+        local e = body:find("\n", pos, true)
+        ln += 1
+        if fn(body:sub(pos, (e or 0) - 1), ln) then return end
+        if not e then return end
+        pos = e + 1
+        if ln % 4000 == 0 then task.wait() end
+    end
+end
+
+local function count9(body, pat)
+    local n = 0
+    for _ in body:gmatch(pat) do n += 1 end
+    return n
+end
+
+-- "CamelCase_name" -> {"camel","case","name"} (salinan kecil, mandiri)
+local function tokens9(name)
+    local s = tostring(name):gsub("(%l)(%u)", "%1 %2")
+    s = s:gsub("(%u)(%u%l)", "%1 %2")
+    s = s:lower()
+    local out = {}
+    for w in s:gmatch("[%a]+") do out[#out + 1] = w end
+    return out
+end
+
+---------------------------------------------------------------------
+-- 9a. tabel deteksi AC
+---------------------------------------------------------------------
+local AC_TOKENS = {}
+for _, w in ipairs({
+    "anticheat", "anti", "exploit", "cheat", "detect", "sentinel", "watchdog",
+    "warden", "sentry", "guard", "security", "integrity", "checksum", "tamper",
+    "shield", "bouncer", "validation", "moderation", "punish", "enforcer",
+}) do AC_TOKENS[w] = true end
+
+-- indikator API / verba yang hampir selalu muncul di modul anticheat client.
+-- w = bobot; string.detoken asli dipakai apa adanya (pola Lua).
+local INDICATORS = {
+    { id = "getconnections",        pat = "getconnections",          w = 3 },
+    { id = "hookmetamethod",        pat = "hookmetamethod",          w = 3 },
+    { id = "hookfunction",          pat = "hookfunction",            w = 3 },
+    { id = "getrawmetatable",       pat = "getrawmetatable",         w = 2 },
+    { id = "checkcaller",           pat = "checkcaller",             w = 3 },
+    { id = "islclosure",            pat = "islclosure",              w = 2 },
+    { id = "isexecutorclosure",     pat = "isexecutorclosure",       w = 3 },
+    { id = "gethui",                pat = "gethui",                  w = 2 },
+    { id = "getgc",                 pat = "getgc",                   w = 2 },
+    { id = "setthreadidentity",     pat = "setthreadidentity",       w = 2 },
+    { id = "setnamecallmethod",     pat = "setnamecallmethod",       w = 3 },
+    { id = "getnamecallmethod",     pat = "getnamecallmethod",       w = 2 },
+    { id = "newcclosure",           pat = "newcclosure",             w = 2 },
+    { id = "cloneref",              pat = "cloneref",                w = 1 },
+    { id = "string.dump",           pat = "string%.dump",            w = 2 },
+    { id = "debug.info",            pat = "debug%.info",             w = 1 },
+    { id = "Kick()",                pat = ":%s*Kick%s*%(",           w = 2 },
+    { id = "Ban()",                 pat = "[Bb]an%s*%(",             w = 2 },
+    { id = "ReportAbuse",           pat = "ReportAbuse",             w = 2 },
+    { id = "TeleportService ban",   pat = "TeleportAsync",           w = 1 },
+    { id = "WalkSpeed watch",       pat = "WalkSpeed",               w = 1 },
+    { id = "Heartbeat loop",        pat = "Heartbeat",               w = 1 },
+    { id = "GetPropertyChangedSignal", pat = "GetPropertyChangedSignal", w = 1 },
+    { id = "GetHttpResult",         pat = "request%s*%(",            w = 1 },
+}
+
+local SENS_TOK = {
+    "damage", "hit", "kill", "coin", "cash", "gold", "gem", "buy", "price",
+    "sell", "trade", "drop", "give", "currency", "ammo", "ban", "kick",
+    "health", "speed", "fly", "teleport", "position", "noclip", "attack",
+}
+
+local function acNameScore(name)
+    local score, hits = 0, {}
+    for _, w in ipairs(tokens9(name)) do
+        if AC_TOKENS[w] then
+            score += (w == "anticheat" and 8 or 4)
+            hits[#hits + 1] = w
+        end
+    end
+    return score, hits
+end
+
+---------------------------------------------------------------------
+-- 9b. ACD.Scan: temukan & nilai anticheat client
+---------------------------------------------------------------------
+function A.Scan(progress)
+    progress = progress or function() end
+    local app = A.app
+    if not app or not app.SCAN.done then
+        return nil, "scan Dumper++ v6 belum selesai — jalankan scan v6 dulu"
+    end
+    local SRC9, INDEX9 = app.SRC, app.INDEX
+    local t0 = os.clock()
+
+    -- peta nama remote -> daftar instance (untuk cocokkan referensi di source)
+    local remotesByName = {}
+    for _, r in ipairs(INDEX9.remotes or {}) do
+        local okN, nm = pcall(function() return r.Name end)
+        if okN and nm and #nm > 0 then
+            local l = remotesByName[nm]
+            if not l then l = {} remotesByName[nm] = l end
+            l[#l + 1] = r
+        end
+    end
+
+    local flagged, scanned, noSrc = {}, 0, 0
+    local scripts = INDEX9.scripts or {}
+    local total = #scripts
+
+    for i, s in ipairs(scripts) do
+        if i % 20 == 0 then
+            task.wait()
+            progress(i / total, ("decompile AC %d/%d"):format(i, total))
+        end
+        local okP, pth = pcall(path9, s)
+        pth = okP and pth or "<?>"
+        -- lewati GUI / modul milik Dumper sendiri
+        local okN, nm = pcall(function() return s.Name end)
+        nm = okN and nm or "?"
+        if nm:find("Dumper") or pth:find("DumperPP") then
+            scanned += 1
+        else
+            local body = SRC9.get(s)
+            if not body or #body == 0 then
+                noSrc += 1
+            else
+                scanned += 1
+                local nameScore, nameHits = acNameScore(nm)
+                local indScore, indHits = 0, {}
+                for _, ind in ipairs(INDICATORS) do
+                    local c = count9(body, ind.pat)
+                    if c > 0 then
+                        local w = ind.w * c
+                        indScore += w
+                        indHits[#indHits + 1] = ind.id .. " x" .. c
+                    end
+                end
+                local score = nameScore + indScore
+                local tier = nil
+                if score >= 12 then tier = "TINGGI"
+                elseif score >= 6 then tier = "SEDANG"
+                elseif score >= 3 then tier = "RENDAH" end
+                if tier and nameScore >= 4 and tier == "RENDAH" then tier = "SEDANG" end
+                if tier then
+                    -- remote yang direferensikan script ini (WaitForChild / FindFirstChild)
+                    local refNames = {}
+                    for nm2 in body:gmatch('WaitForChild%s*%(%s*["\']([^"\']+)["\']') do
+                        if remotesByName[nm2] and not refNames[nm2] then refNames[nm2] = true end
+                    end
+                    for nm2 in body:gmatch('FindFirstChild%s*%(%s*["\']([^"\']+)["\']') do
+                        if remotesByName[nm2] and not refNames[nm2] then refNames[nm2] = true end
+                    end
+                    flagged[#flagged + 1] = {
+                        path = pth, name = nm, class = (function() local ok, c = pcall(function() return s.ClassName end) return ok and c or "?" end)(),
+                        score = score, tier = tier,
+                        nameHits = nameHits, indicators = indHits,
+                        remoteRefs = refNames,
+                        lines = (function() local _, n = body:gsub("\n", "\n") return n + 1 end)(),
+                    }
+                end
+            end
+        end
+    end
+
+    table.sort(flagged, function(x, y) return x.score > y.score end)
+
+    -- agregasi remote AC: direferensikan script ter-flag ATAU namanya sendiri mencurigakan
+    local acRemotes = {}
+    for _, f in ipairs(flagged) do
+        for rn in next, f.remoteRefs do
+            local rec = acRemotes[rn]
+            if not rec then rec = { name = rn, scripts = {}, instances = remotesByName[rn] or {} } acRemotes[rn] = rec end
+            rec.scripts[#rec.scripts + 1] = f.path
+        end
+    end
+    for rn, list in next, remotesByName do
+        local sc = acNameScore(rn)
+        if sc >= 4 and not acRemotes[rn] then
+            acRemotes[rn] = { name = rn, scripts = {}, instances = list, nameOnly = true }
+        end
+    end
+
+    A.scan = { flagged = flagged, acRemotes = acRemotes, scanned = scanned, noSrc = noSrc, at = os.clock() }
+
+    -- laporan markdown
+    local md = {}
+    md[#md + 1] = ("# Laporan AntiCheat | PlaceId %d | ACD v%s"):format(game.PlaceId, VERSION9)
+    md[#md + 1] = ("- script dipindai: %d (tanpa source: %d) | ter-flag: %d | remote AC: %d | waktu: %.1fs"):format(
+        scanned, noSrc, #flagged, (function() local n = 0 for _ in next, acRemotes do n += 1 end return n end)(), os.clock() - t0)
+    md[#md + 1] = ""
+    md[#md + 1] = "Catatan: skor = token nama + indikator API deteksi executor / verba penegakan. RENDAH bisa false positive (mis. modul 'AntiLag'); cek source tiap script."
+    md[#md + 1] = ""
+    local tiers = { "TINGGI", "SEDANG", "RENDAH" }
+    for _, tier in ipairs(tiers) do
+        md[#md + 1] = ("## Risiko %s"):format(tier)
+        local any = false
+        for _, f in ipairs(flagged) do
+            if f.tier == tier then
+                any = true
+                md[#md + 1] = ("- `%s`  (skor %d)"):format(f.path, f.score)
+                if #f.nameHits > 0 then md[#md + 1] = ("  - nama: %s"):format(table.concat(f.nameHits, ", ")) end
+                if #f.indicators > 0 then md[#md + 1] = ("  - indikator: %s"):format(table.concat(f.indicators, ", ")) end
+                local refs = {}
+                for rn in next, f.remoteRefs do refs[#refs + 1] = rn end
+                table.sort(refs)
+                if #refs > 0 then md[#md + 1] = ("  - remote: %s"):format(table.concat(refs, ", ")) end
+            end
+        end
+        if not any then md[#md + 1] = "- (kosong)" end
+        md[#md + 1] = ""
+    end
+    local rep = table.concat(md, "\n")
+    A.lastReport = rep
+    if CAN_WRITE9 then
+        save9("anticheat_report.md", rep)
+        local rt = {}
+        for rn, rec in next, acRemotes do
+            local paths = {}
+            for _, r in ipairs(rec.instances) do paths[#paths + 1] = path9(r) end
+            rt[#rt + 1] = ("- %s%s  [%s]  <- %s"):format(
+                rn, rec.nameOnly and " (nama saja)" or "",
+                table.concat(paths, "; "), table.concat(rec.scripts, "; "))
+        end
+        table.sort(rt)
+        save9("ac_remotes.txt", "# Remote terkait anticheat\n" .. table.concat(rt, "\n"))
+        save9("ac_scripts.json", jval9(A.scan))
+    end
+
+    local high = 0
+    for _, f in ipairs(flagged) do if f.tier == "TINGGI" then high += 1 end end
+    return { flagged = #flagged, high = high, remotes = (function() local n = 0 for _ in next, acRemotes do n += 1 end return n end)(),
+             dir = A.dir }
+end
+
+---------------------------------------------------------------------
+-- 9c. ACD.ServerSurface: peta remote dua arah + kandidat "bocor"
+---------------------------------------------------------------------
+local function resolveRemoteName(expr, alias)
+    -- expr seperti "Remotes.Damage" / "game.ReplicatedStorage.Remotes.Buy" / var alias
+    local var = expr:match("([%w_]+)$")
+    if var and alias[var] then return alias[var] end
+    local q = expr:match('"([^"]+)"') or expr:match("'([^']+)'")
+    if q then return q end
+    return var
+end
+
+function A.ServerSurface(progress)
+    progress = progress or function() end
+    local app = A.app
+    if not app or not app.SCAN.done then
+        return nil, "scan Dumper++ v6 belum selesai — jalankan scan v6 dulu"
+    end
+    local SRC9, INDEX9 = app.SRC, app.INDEX
+    local t0 = os.clock()
+
+    local remotesByName = {}
+    for _, r in ipairs(INDEX9.remotes or {}) do
+        local okN, nm = pcall(function() return r.Name end)
+        if okN and nm and #nm > 0 then
+            local l = remotesByName[nm]
+            if not l then l = {} remotesByName[nm] = l end
+            l[#l + 1] = r
+        end
+    end
+
+    -- agregat per NAMA remote
+    local agg = {}
+    local function rec(nm)
+        local r = agg[nm]
+        if not r then
+            r = { name = nm, fire = 0, invoke = 0, handlers = 0, invokesH = 0,
+                  sens = {}, callsites = {}, handlerSites = {}, instances = remotesByName[nm] or {} }
+            agg[nm] = r
+        end
+        return r
+    end
+
+    local scripts = INDEX9.scripts or {}
+    local total = #scripts
+    for i, s in ipairs(scripts) do
+        if i % 20 == 0 then
+            task.wait()
+            progress(i / total, ("analisis surface %d/%d"):format(i, total))
+        end
+        local okP, pth = pcall(path9, s)
+        pth = okP and pth or "<?>"
+        local okN, nm = pcall(function() return s.Name end)
+        nm = okN and nm or "?"
+        if not (nm:find("Dumper") or pth:find("DumperPP")) then
+            local body = SRC9.get(s)
+            if body and #body > 0 then
+                -- alias: local X = <expr>WaitForChild("Nama") / FindFirstChild("Nama")
+                local alias = {}
+                for var, expr, rn in body:gmatch('local%s+(%w+)%s*=%s*([^\n]-)WaitForChild%s*%(%s*["\']([^"\']+)["\']') do
+                    alias[var] = rn
+                end
+                for var, expr, rn in body:gmatch('local%s+(%w+)%s*=%s*([^\n]-)FindFirstChild%s*%(%s*["\']([^"\']+)["\']') do
+                    if not alias[var] then alias[var] = rn end
+                end
+                -- pindai per baris: callsite OUT + handler IN + argumen sensitif
+                lineIter9(body, function(line)
+                    for expr2, meth in line:gmatch('([%w_%.]+)%s*:%s*(FireServer|InvokeServer)%s*%(') do
+                        local rn = resolveRemoteName(expr2, alias)
+                        if rn and remotesByName[rn] then
+                            local r = rec(rn)
+                            if meth == "FireServer" then r.fire += 1 else r.invoke += 1 end
+                            if #r.callsites < 12 then r.callsites[#r.callsites + 1] = pth end
+                            local low = line:lower()
+                            for _, tok in ipairs(SENS_TOK) do
+                                if low:find(tok, 1, true) and not r.sens[tok] then
+                                    r.sens[tok] = true
+                                end
+                            end
+                        end
+                    end
+                    for var2, ev in line:gmatch('(%w+)%s*%.%s*(OnClientEvent)%s*:?%s*Connect') do
+                        local rn = alias[var2] or var2
+                        if rn and remotesByName[rn] then
+                            local r = rec(rn)
+                            r.handlers += 1
+                            if #r.handlerSites < 12 then r.handlerSites[#r.handlerSites + 1] = pth end
+                        end
+                    end
+                    for var3, ev in line:gmatch('(%w+)%s*%.%s*(OnClientInvoke)%s*=') do
+                        local rn = alias[var3] or var3
+                        if rn and remotesByName[rn] then
+                            local r = rec(rn)
+                            r.invokesH += 1
+                            if #r.handlerSites < 12 then r.handlerSites[#r.handlerSites + 1] = pth end
+                        end
+                    end
+                end)
+            end
+        end
+    end
+
+    -- flag AC dari scan bila ada
+    local acNames = {}
+    if A.scan and A.scan.acRemotes then
+        for rn in next, A.scan.acRemotes do acNames[rn] = true end
+    end
+
+    -- kelompokkan
+    local req, push, both, sensOnly, acList = {}, {}, {}, {}, {}
+    for rn, r in next, agg do
+        local sens = {}
+        for tok in next, r.sens do sens[#sens + 1] = tok end
+        table.sort(sens)
+        r.sensList = sens
+        if acNames[rn] then acList[#acList + 1] = r
+        elseif r.invoke > 0 and (r.handlers > 0 or r.invokesH > 0) then both[#both + 1] = r
+        elseif r.invoke > 0 then req[#req + 1] = r
+        elseif r.handlers > 0 or r.invokesH > 0 then push[#push + 1] = r end
+        if #sens > 0 then sensOnly[#sensOnly + 1] = r end
+    end
+    local byName = function(x, y) return x.name < y.name end
+    table.sort(req, byName) table.sort(push, byName) table.sort(both, byName)
+    table.sort(sensOnly, byName) table.sort(acList, byName)
+
+    A.surface = { agg = agg, at = os.clock(), remotes = (function() local n = 0 for _ in next, agg do n += 1 end return n end)() }
+
+    local function fmt(r)
+        local parts = { ("`%s`"):format(r.name) }
+        if r.fire > 0 then parts[#parts + 1] = ("FireServer x%d"):format(r.fire) end
+        if r.invoke > 0 then parts[#parts + 1] = ("InvokeServer x%d"):format(r.invoke) end
+        if r.handlers > 0 then parts[#parts + 1] = ("OnClientEvent x%d"):format(r.handlers) end
+        if r.invokesH > 0 then parts[#parts + 1] = ("OnClientInvoke x%d"):format(r.invokesH) end
+        if #r.sensList > 0 then parts[#parts + 1] = ("[sensitif: %s]"):format(table.concat(r.sensList, ", ")) end
+        local inst = {}
+        for _, ii in ipairs(r.instances) do inst[#inst + 1] = path9(ii) end
+        return ("- %s\n  - %s"):format(table.concat(parts, " | "), table.concat(inst, "; "))
+    end
+
+    local md = {}
+    md[#md + 1] = ("# Server Surface | PlaceId %d | ACD v%s"):format(game.PlaceId, VERSION9)
+    md[#md + 1] = ("- remote terpetakan: %d | waktu: %.1fs"):format(A.surface.remotes, os.clock() - t0)
+    md[#md + 1] = ""
+    md[#md + 1] = "Makna:"
+    md[#md + 1] = "- **Request** = client memanggil InvokeServer → nilai balik dari server bisa ditangkap (Hook Returns)."
+    md[#md + 1] = "- **Push** = server mengirim event lewat handler OnClientEvent/OnClientInvoke di client."
+    md[#md + 1] = "- **[sensitif]** = argumen callsite memuat kata damage/currency/dst → kandidat bocor kalau server tidak validasi."
+    md[#md + 1] = ""
+    local function sect(title, list)
+        md[#md + 1] = ("## %s (%d)"):format(title, #list)
+        if #list == 0 then md[#md + 1] = "- (kosong)" end
+        for _, r in ipairs(list) do md[#md + 1] = fmt(r) end
+        md[#md + 1] = ""
+    end
+    sect("Remote AC (dari Scan)", acList)
+    sect("Dua arah (InvokeServer + handler)", both)
+    sect("Request surface (InvokeServer → return server)", req)
+    sect("Push surface (handler server)", push)
+    sect("Kandidat sensitif", sensOnly)
+
+    local rep = table.concat(md, "\n")
+    A.lastReport = rep
+    if CAN_WRITE9 then
+        save9("server_surface.md", rep)
+        local json = {}
+        for rn, r in next, agg do
+            json[#json + 1] = {
+                name = rn, fire = r.fire, invoke = r.invoke,
+                handlers = r.handlers, invokeHandlers = r.invokesH,
+                sensitive = r.sensList, ac = acNames[rn] or false,
+                instances = (function() local t = {} for _, ii in ipairs(r.instances) do t[#t + 1] = path9(ii) end return t end)(),
+            }
+        end
+        table.sort(json, function(x, y) return x.name < y.name end)
+        save9("server_surface.json", jval9(json))
+    end
+    return { remotes = A.surface.remotes, request = #req, push = #push, both = #both, sensitive = #sensOnly, dir = A.dir }
+end
+
+---------------------------------------------------------------------
+-- 9d. ACD.HookReturns: tangkap nilai balik InvokeServer (data server -> client)
+---------------------------------------------------------------------
+local RET_MAX_PER_SEC = 80
+
+local function flushReturns()
+    if A.retN == 0 then return end
+    local chunk = table.concat(A.retBuf, "\n", 1, A.retN) .. "\n"
+    A.retBuf, A.retN = {}, 0
+    if A.hookOn and A.dir then
+        pcall(append9, "server_returns.jsonl", chunk)
+    end
+end
+
+local function repr9(v, depth)
+    depth = depth or 2
+    local t = typeof(v)
+    if t == "string" then return ("s:%.60q"):format(clean9(v:sub(1, 60))) end
+    if t == "number" or t == "boolean" then return tostring(v) end
+    if t == "Instance" then
+        local ok, c = pcall(function() return v.ClassName end)
+        return "Inst:" .. (ok and c or "?")
+    end
+    if t == "Vector3" then return ("V3(%.1f,%.1f,%.1f)"):format(v.X, v.Y, v.Z) end
+    if t == "CFrame" then return "CF" end
+    if t == "table" and depth > 0 then
+        local n, parts = 0, {}
+        pcall(function()
+            for k, val in next, v do
+                n += 1
+                if n > 8 then parts[#parts + 1] = "..." break end
+                parts[#parts + 1] = tostring(k) .. "=" .. repr9(val, depth - 1)
+            end
+        end)
+        return "{" .. table.concat(parts, ",") .. "}"
+    end
+    return t
+end
+
+local function onInvoke(self, ...)
+    local args = table.pack(...)
+    local t0 = os.clock()
+    local rets = table.pack(A.origInvoke(self, table.unpack(args, 1, args.n)))
+    local ms = (os.clock() - t0) * 1000
+    -- rate limit per detik
+    local sec = math.floor(os.clock())
+    A.retRate[sec] = (A.retRate[sec] or 0) + 1
+    if A.retRate[sec] > RET_MAX_PER_SEC then
+        return table.unpack(rets, 1, rets.n)
+    end
+    local okP, pth = pcall(path9, self)
+    local parts = {}
+    for i = 1, math.min(rets.n, 8) do parts[#parts + 1] = repr9(rets[i]) end
+    local argParts = {}
+    for i = 1, math.min(args.n, 8) do argParts[#argParts + 1] = repr9(args[i], 1) end
+    A.retN += 1
+    A.retBuf[A.retN] = ('{"t":%d,"remote":%s,"ms":%.1f,"args":[%s],"ret":[%s]}'):format(
+        os.time(), jstr9(okP and pth or "?"), ms,
+        table.concat(argParts, ","), table.concat(parts, ","))
+    if A.retN >= 200 then flushReturns() end
+    return table.unpack(rets, 1, rets.n)
+end
+
+function A.HookReturns(on)
+    on = on and true or false
+    if on == A.hookOn then return A.hookOn end
+    local app = A.app
+    if on then
+        if not (ENV9.hookfunction and ENV9.newcclosure) then
+            return nil, "executor tanpa hookfunction/newcclosure"
+        end
+        -- cari satu RemoteFunction apa pun untuk mengambil method InvokeServer
+        local holder = nil
+        for _, r in ipairs((app and app.INDEX and app.INDEX.remotes) or {}) do
+            local ok, c = pcall(function() return r.ClassName end)
+            if ok and c == "RemoteFunction" then holder = r break end
+        end
+        if not holder then
+            return nil, "tidak ada RemoteFunction di index — jalankan scan v6 dulu"
+        end
+        A.invokeHolder = holder
+        A.origInvoke = ENV9.hookfunction(holder.InvokeServer, ENV9.newcclosure(onInvoke))
+        A.hookOn = true
+        -- flush berkala
+        A.retFlush = task.spawn(function()
+            while A.hookOn do
+                task.wait(2)
+                pcall(flushReturns)
+            end
+        end)
+        dir9()
+        return true
+    end
+    A.hookOn = false
+    pcall(flushReturns)
+    if A.origInvoke and A.invokeHolder then
+        pcall(ENV9.hookfunction, A.invokeHolder.InvokeServer, A.origInvoke)
+    end
+    A.origInvoke, A.invokeHolder = nil, nil
+    return false
+end
+
+function A.Report()
+    return A.lastReport
+end
+
+---------------------------------------------------------------------
+-- 9e. UI panel "AC Doctor" (menempel di GUI v6, kiri atas)
+---------------------------------------------------------------------
+local T9 = {
+    bg = Color3.fromRGB(22, 22, 24), panel = Color3.fromRGB(30, 30, 33), panel2 = Color3.fromRGB(38, 38, 42),
+    text = Color3.fromRGB(235, 235, 238), dim = Color3.fromRGB(150, 150, 156),
+    accent = Color3.fromRGB(255, 120, 90), blue = Color3.fromRGB(90, 160, 255),
+    warn = Color3.fromRGB(255, 200, 90), bad = Color3.fromRGB(255, 90, 90), off = Color3.fromRGB(55, 55, 60),
+}
+
+local function new9(class, props, parent)
+    local o = Instance.new(class)
+    for k, v in next, props do o[k] = v end
+    if parent then o.Parent = parent end
+    return o
+end
+local function round9(o, r)
+    new9("UICorner", { CornerRadius = UDim.new(0, r or 8) }, o)
+end
+local function label9(parent, txt, props)
+    local p = { Text = txt, Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = T9.text,
+        BackgroundTransparency = 1, TextXAlignment = Enum.TextXAlignment.Left }
+    for k, v in next, props or {} do p[k] = v end
+    return new9("TextLabel", p, parent)
+end
+local function btn9(parent, txt, cb, props)
+    local p = { Text = txt, Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = T9.text,
+        BackgroundColor3 = T9.panel2, BorderSizePixel = 0, AutoButtonColor = true }
+    for k, v in next, props or {} do p[k] = v end
+    local b = new9("TextButton", p, parent)
+    round9(b)
+    b.Activated:Connect(function()
+        local ok, err = pcall(cb, b)
+        if not ok then warn("[ACD] ui: " .. tostring(err)) end
+    end)
+    return b
+end
+
+local function buildUI9(app)
+    local t0 = os.clock()
+    while A.alive and A.app == app and not app.Panel and os.clock() - t0 < 180 do task.wait(0.25) end
+    if not (A.alive and A.app == app and app.Panel) then return end
+
+    local PN = app.Panel
+    local TT = PN.T
+    local body = PN.section("acd", "AntiCheat Doctor  |  ACD v" .. VERSION9, false, 65, "scan AC + server surface")
+    A.ui = body.Parent   -- detach9() menghapus seluruh section
+    local say, copy9 = PN.say, PN.copy
+
+    local busy = false
+    local rowsBtn = PN.row(body, {
+        { "SCAN ANTICHEAT", function(b)
+            if busy then return end
+            busy = true
+            b.Text = "memindai..."
+            task.spawn(function()
+                local ok, res, err = pcall(A.Scan, function(t) say(t) end)
+                busy = false
+                b.Text = "SCAN ANTICHEAT"
+                if not ok then say("scan gagal: " .. tostring(res), TT.bad)
+                elseif not res then say(tostring(err), TT.warn)
+                else
+                    say(("%d script AC (%d TINGGI) | %d remote AC"):format(res.flagged, res.high, res.remotes), TT.accent)
+                    local rows = {}
+                    if A.scan then
+                        for _, f in ipairs(A.scan.flagged) do
+                            rows[#rows + 1] = { text = ("[%s] %s  (skor %d)"):format(f.tier, f.path, f.score), copy = f.path }
+                        end
+                    end
+                    PN.show(rows)
+                end
+            end)
+        end, { BackgroundColor3 = TT.accent, TextColor3 = TT.bg, Font = Enum.Font.GothamBold } },
+        { "SERVER SURFACE", function(b)
+            if busy then return end
+            busy = true
+            b.Text = "menganalisis..."
+            task.spawn(function()
+                local ok, res, err = pcall(A.ServerSurface, function(t) say(t) end)
+                busy = false
+                b.Text = "SERVER SURFACE"
+                if not ok then say("analisis gagal: " .. tostring(res), TT.bad)
+                elseif not res then say(tostring(err), TT.warn)
+                else
+                    say(("%d remote | %d request | %d push | %d sensitif"):format(res.remotes, res.request, res.push, res.sensitive), TT.accent)
+                    local rows = {}
+                    if A.surface and A.scan then
+                        local acN = A.scan.acRemotes or {}
+                        local shown = 0
+                        for rn in next, acN do
+                            if shown >= 40 then break end
+                            shown += 1
+                            rows[#rows + 1] = { text = "[AC] " .. rn, copy = rn }
+                        end
+                        table.sort(rows, function(x, y) return x.text < y.text end)
+                    end
+                    PN.show(rows)
+                end
+            end)
+        end, { BackgroundColor3 = TT.blue, TextColor3 = TT.bg } },
+    }, 30)
+
+    local hookB
+    local function paintHook()
+        hookB.Text = "HOOK RETURNS: " .. (A.hookOn and "ON" or "OFF")
+        hookB.BackgroundColor3 = A.hookOn and TT.accent or TT.off
+        hookB.TextColor3 = A.hookOn and TT.bg or TT.text
+    end
+    hookB = PN.button(body, "", function()
+        local ok, res, err = pcall(A.HookReturns, not A.hookOn)
+        if ok and res == nil then say(err or "hook gagal", TT.warn) return end
+        paintHook()
+        say(A.hookOn and "nilai balik InvokeServer dicatat -> server_returns.jsonl" or "hook returns dilepas", TT.accent)
+    end, { Size = UDim2.new(1, 0, 0, 28) })
+    paintHook()
+
+    PN.button(body, "SALIN LAPORAN", function()
+        if not A.lastReport then say("belum ada laporan, scan dulu", TT.warn) return end
+        copy9(A.lastReport, CAN_WRITE9 and ("laporan disalin | tersimpan di " .. tostring(A.dir)) or "laporan disalin")
+    end, { Size = UDim2.new(1, 0, 0, 28) })
+end
+
+---------------------------------------------------------------------
+-- 9f. tempel / lepas
+---------------------------------------------------------------------
+local function detach9()
+    pcall(A.HookReturns, false)
+    for i = #A.uiConns, 1, -1 do pcall(function() A.uiConns[i]:Disconnect() end) end
+    A.uiConns = {}
+    if A.ui then
+        pcall(function() A.ui:Destroy() end)
+        A.ui = nil
+    end
+    A.app = nil
+end
+
+local function attach9(app)
+    if not (type(app) == "table" and type(app.SRC) == "table" and type(app.SRC.get) == "function"
+        and type(app.INDEX) == "table" and type(app.SCAN) == "table") then
+        warn("[ACD] struktur Dumper++ tidak cocok (SRC / INDEX / SCAN): add-on ini untuk v6")
+        return
+    end
+    A.app = app
+    task.spawn(buildUI9, app)
+    -- auto-scan AC setelah scan v6 selesai
+    task.spawn(function()
+        local t0 = os.clock()
+        while A.alive and A.app == app and not app.SCAN.done and os.clock() - t0 < 600 do task.wait(1) end
+        if not (A.alive and A.app == app and app.SCAN.done) then return end
+        task.wait(1)
+        local ok, res = pcall(A.Scan)
+        if ok and res then
+            print(("[ACD] scan otomatis: %d script AC (%d TINGGI), %d remote AC"):format(res.flagged, res.high, res.remotes))
+        end
+    end)
+    print("[ACD] v" .. VERSION9 .. " menempel ke Dumper++ v6")
+end
+
+function A.Destroy()
+    A.alive = false
+    detach9()
+    if ENV9.DumperPP_ACD == A then ENV9.DumperPP_ACD = nil end
+end
+
+-- ikut dibersihkan kalau v6 di-Destroy / di-execute ulang
+onCleanup(function() pcall(A.Destroy) end)
+
+local okA9, errA9 = pcall(attach9, APP)
+if not okA9 then warn("[ACD] gagal menempel: " .. tostring(errA9)) end
+
+print("[ACD] v" .. VERSION9 .. " dimuat (tergabung dengan Dumper++ v6 + Plus v8)")
+end)
+if not okACD then
+    warn("[ACD] gagal dimuat, Dumper++ v6 tetap jalan: " .. tostring(errACD))
+end
+
+---------------------------------------------------------------------
+-- 10. REMOTE FUZZER v1.0 (add-on: cari remote lemah validasi / greedy)
+---------------------------------------------------------------------
+local okRF, errRF = pcall(function()
+local VERSION_RF = "1.0"
+if type(ENV.DumperPP_RemoteFuzz) == "table" and type(ENV.DumperPP_RemoteFuzz.Destroy) == "function" then
+    pcall(ENV.DumperPP_RemoteFuzz.Destroy)
+end
+
+local RF = {
+    alive = true, app = nil, ui = nil, running = false,
+    sent = 0, dry = 0, errors = 0, pendingInvoke = 0, startedLive = false,
+    results = {}, order = {},
+    cfg = {
+        rate = 3, maxRemotes = 50, payloadsPerRemote = 2, watchSec = 2.5,
+        maxConcurrentInvoke = 8, hotScore = 55, startLive = true,
+        dryRun = false, includeDanger = false, saveJSONL = true,
+    },
+}
+ENV.DumperPP_RemoteFuzz = RF
+
+local WORDS = {"buy","sell","equip","spawn","give","reward","claim","hit","damage","heal","teleport","ready","start","cancel","interact","use","drop","pickup","upgrade","unlock","purchase","grant","admin","inventory","item","tool","weapon"}
+local OP = {{ "give",12 },{ "grant",12 },{ "reward",12 },{ "purchase",10 },{ "buy",9 },{ "shop",8 },{ "currency",8 },{ "cash",8 },{ "coins",8 },{ "gems",8 },{ "money",8 },{ "inventory",8 },{ "item",7 },{ "weapon",8 },{ "tool",6 },{ "damage",9 },{ "hit",6 },{ "attack",6 },{ "kill",9 },{ "teleport",9 },{ "spawn",7 },{ "unlock",8 },{ "admin",10 },{ "god",9 },{ "speed",6 },{ "exp",6 },{ "level",6 },{ "quest",5 },{ "ranked",5 },{ "match",5 },{ "steal",9 }}
+local DANGER = { ban = true, kick = true, votekick = true, report = true, shutdown = true, wipe = true }
+local OKRET = { success = true, granted = true, purchased = true, rewarded = true, reward = true, teleported = true, unlocked = true, spawned = true, equipped = true, updated = true, complete = true, done = true }
+
+local function clean(s, n) return U.clean(tostring(s)):sub(1, n or 120) end
+local function low(s) return tostring(s):lower() end
+local function pathOf(i) local ok, p = pcall(U.path, i) return ok and p or tostring(i) end
+local function pick(a) return a[math.random(#a)] end
+local function scorePath(p)
+    p = low(p)
+    local s = 0
+    for _, h in ipairs(OP) do if p:find(h[1], 1, true) then s = s + h[2] end end
+    if p:find("server", 1, true) then s = s + 3 end
+    if p:find("request", 1, true) then s = s + 4 end
+    return math.min(s, 60)
+end
+local function dangerPath(p)
+    if RF.cfg.includeDanger then return false end
+    p = low(p)
+    for k in pairs(DANGER) do if p:find(k, 1, true) then return true end end
+    return false
+end
+local function liveEntry(path)
+    if type(APP.LiveStats) ~= "function" then return nil end
+    local st = APP.LiveStats()
+    return type(st) == "table" and st[path] or nil
+end
+
+local function snapshot()
+    local lp = Players and Players.LocalPlayer
+    local out = { attr = {}, kids = {}, leader = {} }
+    if not lp then return out end
+    local okA, a = pcall(lp.GetAttributes, lp)
+    if okA and type(a) == "table" then for k, v in pairs(a) do out.attr[tostring(k)] = U.ser(v, 2, {}, "") end end
+    local function scan(c)
+        local okC, ch = pcall(function() return c:GetChildren() end)
+        if okC and ch then for _, d in ipairs(ch) do local okP, p = pcall(d.GetFullName, d) out.kids[okP and p or tostring(d)] = d.ClassName end end
+    end
+    scan(lp)
+    if lp.Character then scan(lp.Character) end
+    local ls = lp:FindFirstChild("leaderstats")
+    if ls then for _, d in ipairs(ls:GetChildren()) do local okV, v = pcall(function() return d.Value end) out.leader[d.Name] = tostring(okV and v or "?") end end
+    return out
+end
+local function diffSnap(a, b)
+    local out = {}
+    for k, v in pairs(b.attr or {}) do if a.attr[k] ~= v then out[#out + 1] = "attr " .. k .. ": " .. clean(a.attr[k] or "nil", 35) .. " -> " .. clean(v, 35) end if #out >= 10 then break end end
+    for k, v in pairs(b.leader or {}) do if a.leader[k] ~= v then out[#out + 1] = "leader " .. k .. ": " .. tostring(a.leader[k]) .. " -> " .. tostring(v) end if #out >= 10 then break end end
+    for k, v in pairs(b.kids or {}) do if not a.kids[k] then out[#out + 1] = "new child " .. k .. " [" .. tostring(v) .. "]" end if #out >= 10 then break end end
+    return out
+end
+
+local function weighted(types)
+    local arr, total = {}, 0
+    for t, n in pairs(types) do arr[#arr + 1] = { t = t, n = tonumber(n) or 1 } total = total + (tonumber(n) or 1) end
+    table.sort(arr, function(x, y) return x.n > y.n end)
+    local r = math.random() * total
+    for _, e in ipairs(arr) do r = r - e.n if r <= 0 then return e.t end end
+    return arr[1] and arr[1].t or "string"
+end
+local function strVal(path, e)
+    local pool = {}
+    if e and e.strs then for s in pairs(e.strs) do if #pool < 16 then pool[#pool + 1] = s end end end
+    if #pool > 0 and math.random() < 0.78 then return pick(pool) end
+    local base = pick(WORDS)
+    return math.random() < 0.35 and (base .. tostring(math.random(1, 9999))) or base
+end
+local function numVal(path, e)
+    local p = { 0, 1, -1, 2, 10, 100, 1000, 1000000, -1000000, math.huge, -math.huge }
+    if e and e.min ~= nil and e.max ~= nil then p[#p + 1], p[#p + 2], p[#p + 3] = e.min, e.max, (e.min + e.max) * 0.5 end
+    local lp = low(path)
+    if lp:find("damage", 1, true) or lp:find("reward", 1, true) or lp:find("cash", 1, true) then p[#p + 1], p[#p + 2] = 999999999, -999999999 end
+    return pick(p)
+end
+local function vec() return Vector3.new(math.random(-80, 80), math.random(0, 120), math.random(-80, 80)) end
+local function tblVal(path)
+    return { action = strVal(path, nil), amount = numVal(path, nil), target = Players and Players.LocalPlayer and Players.LocalPlayer.Name or "LocalPlayer", position = { vec().X, vec().Y, vec().Z } }
+end
+local function enumVal()
+    local ok, v = pcall(function() return Enum.KeyCode[pick({ "A", "B", "E", "F", "Q", "R", "Space", "LeftShift", "MouseButton1", "Unknown" })] end)
+    return ok and v or Enum.KeyCode.Unknown
+end
+local function instVal(kind, path)
+    local lp = Players and Players.LocalPlayer
+    local ch = lp and lp.Character or nil
+    if kind == "Player" or low(path):find("player", 1, true) then return lp end
+    if kind == "Humanoid" and ch then return ch:FindFirstChildOfClass("Humanoid") or lp end
+    if ch then return ch:FindFirstChild("HumanoidRootPart") or ch:FindFirstChild("Head") or ch:FindFirstChildOfClass("BasePart") or lp end
+    return lp or workspace.CurrentCamera
+end
+local function valByType(t, path, e)
+    if t == "string" then return strVal(path, e) end
+    if t == "number" then return numVal(path, e) end
+    if t == "boolean" then return math.random() < 0.5 end
+    if t == "Vector3" then return vec() end
+    if t == "Vector2" then return Vector2.new(math.random(-80, 80), math.random(-80, 80)) end
+    if t == "CFrame" then return CFrame.new(vec()) end
+    if t == "Color3" then return Color3.fromRGB(math.random(0, 255), math.random(0, 255), math.random(0, 255)) end
+    if t == "BrickColor" then return BrickColor.random() end
+    if t == "EnumItem" then return enumVal() end
+    if t == "table" then return tblVal(path) end
+    if t:sub(1, 9) == "Instance:" then return instVal(t:sub(10), path) end
+    return false
+end
+local function payloadFor(rec, mode)
+    local e = liveEntry(rec.path)
+    local pf, max = e and e.pf or nil, 0
+    if pf then for i in pairs(pf) do if type(i) == "number" and i > max then max = i end end end
+    local ar
+    if mode == "overflow" then ar = math.max(max + 2, 4)
+    elseif mode == "edge" and max > 0 then ar = max + 1
+    elseif max > 0 then ar = max
+    else ar = math.random(0, mode == "random" and 4 or 2) end
+    local args = {}
+    for i = 1, ar do
+        local pe = pf and pf[i] or nil
+        local t = (pe and pe.types and next(pe.types) ~= nil) and weighted(pe.types)
+            or (mode == "edge" and (i == 1 and pick({ "number", "string", "boolean" }) or "number"))
+            or (mode == "random" and pick({ "string", "number", "boolean", "Vector3", "table" }))
+            or (mode == "overflow" and "table")
+            or "string"
+        args[i] = valByType(t, rec.path, pe)
+        if args[i] == nil then args[i] = false end
+    end
+    if ar > 0 then
+        local lp = low(rec.path)
+        if lp:find("teleport", 1, true) or lp:find("position", 1, true) or lp:find("move", 1, true) then args[1] = vec() end
+        if lp:find("give", 1, true) or lp:find("reward", 1, true) or lp:find("item", 1, true) then args[1] = tblVal(rec.path) end
+    end
+    return args, ar
+end
+
+local function ensureResult(path, cls)
+    local r = RF.results[path]
+    if not r then
+        r = { path = path, cls = cls, tries = 0, errors = 0, returns = 0, effects = 0, invokeTries = 0, best = 0, last = 0, why = "-", samples = {}, hot = false }
+        RF.results[path] = r
+        RF.order[#RF.order + 1] = path
+    end
+    return r
+end
+local function sortedResults()
+    local arr = {}
+    for _, p in ipairs(RF.order) do arr[#arr + 1] = RF.results[p] end
+    table.sort(arr, function(a, b)
+        if (a.best or 0) ~= (b.best or 0) then return (a.best or 0) > (b.best or 0) end
+        if (a.effects or 0) ~= (b.effects or 0) then return (a.effects or 0) > (b.effects or 0) end
+        if (a.returns or 0) ~= (b.returns or 0) then return (a.returns or 0) > (b.returns or 0) end
+        return a.path < b.path
+    end)
+    return arr
+end
+local function candidateRows(limit)
+    local rows = {}
+    for _, r in ipairs(sortedResults()) do
+        if (r.best or 0) >= RF.cfg.hotScore or (r.effects or 0) > 0 or (r.returns or 0) > 0 then
+            rows[#rows + 1] = { text = ("[%3d] %s | %s | coba %d err %d ret %d fx %d | %s"):format(r.best or 0, r.path, r.cls, r.tries or 0, r.errors or 0, r.returns or 0, r.effects or 0, clean(r.why or "-", 130)), copy = r.path }
+            if limit and #rows >= limit then break end
+        end
+    end
+    if #rows == 0 then rows[1] = { text = "belum ada kandidat OP — matikan dry-run / tambah payload / jalankan Live lebih lama", copy = "" } end
+    return rows
+end
+
+local function onResult(rec, mode, ok, ret, before, args)
+    local r = ensureResult(rec.path, rec.cls)
+    local score, why = rec.score or 0, {}
+    r.tries = r.tries + 1
+    local retText = ok and U.ser(ret, 2, {}, "") or tostring(ret)
+    if not ok then
+        r.errors = r.errors + 1
+        score = score - 25
+        why[#why + 1] = "error: " .. clean(retText, 90)
+    elseif rec.cls == "RemoteFunction" then
+        r.invokeTries = r.invokeTries + 1
+        if ret ~= nil then r.returns = r.returns + 1 score = score + 12 why[#why + 1] = "InvokeServer balik non-nil" end
+        local rl = low(retText)
+        for w in pairs(OKRET) do if rl:find(w, 1, true) then score = score + 25 why[#why + 1] = "return sukses: " .. w break end end
+        if rl:find("invalid", 1, true) or rl:find("validate", 1, true) or rl:find("exploit", 1, true) or rl:find("cheat", 1, true) then score = score - 15 why[#why + 1] = "return nyebut validasi/AC" end
+    else
+        why[#why + 1] = "FireServer tanpa error client"
+    end
+    r.samples[#r.samples + 1] = mode .. " | " .. clean(U.ser(args, 2, {}, ""), 110)
+    if #r.samples > 6 then table.remove(r.samples, 1) end
+    r.last = math.floor(score + 0.5)
+    r.best = math.max(r.best or 0, r.last)
+    r.why = table.concat(why, "; ")
+    if r.last >= RF.cfg.hotScore then r.hot = true end
+    task.delay(RF.cfg.watchSec, function()
+        if not RF.alive then return end
+        local changes = diffSnap(before, snapshot())
+        if #changes > 0 then
+            r.effects = r.effects + 1
+            r.best = math.max(r.best or 0, math.floor(score + 50 + 0.5))
+            r.last = r.best
+            r.hot = true
+            r.why = (r.why or "-") .. "; SIDE-EFFECT: " .. table.concat(changes, " | ")
+        end
+    end)
+end
+
+local function sendOne(rec, aggressive)
+    local modes = aggressive and { "profile", "edge", "random", "overflow" } or { "profile", "edge" }
+    for i = 1, RF.cfg.payloadsPerRemote do
+        if not RF.running then break end
+        local mode = modes[((i - 1) % #modes) + 1]
+        local args, n = payloadFor(rec, mode)
+        if RF.cfg.dryRun then
+            RF.dry = RF.dry + 1
+            local r = ensureResult(rec.path, rec.cls)
+            r.tries = r.tries + 1
+            r.samples[#r.samples + 1] = "DRY " .. mode .. " | " .. clean(U.ser(args, 2, {}, ""), 110)
+            if #r.samples > 6 then table.remove(r.samples, 1) end
+            r.why = "dry-run: payload dibuat tapi tidak dikirim"
+            task.wait(0.03)
+        else
+            local before = snapshot()
+            if rec.cls == "RemoteFunction" then
+                while RF.pendingInvoke >= RF.cfg.maxConcurrentInvoke and RF.running do task.wait(0.05) end
+                if not RF.running then break end
+                RF.pendingInvoke = RF.pendingInvoke + 1
+                RF.sent = RF.sent + 1
+                task.spawn(function()
+                    local ok, res = pcall(function() return rec.r:InvokeServer(table.unpack(args, 1, n)) end)
+                    RF.pendingInvoke = RF.pendingInvoke - 1
+                    onResult(rec, mode, ok, res, before, args)
+                end)
+            else
+                local ok, err = pcall(function() rec.r:FireServer(table.unpack(args, 1, n)) end)
+                RF.sent = RF.sent + 1
+                if not ok then RF.errors = RF.errors + 1 end
+                onResult(rec, mode, ok, err, before, args)
+            end
+            task.wait(1 / math.max(RF.cfg.rate, 0.1))
+        end
+    end
+end
+
+function RF.remotes()
+    local out, seen = {}, {}
+    local function add(r)
+        if typeof(r) ~= "Instance" then return end
+        local cls = r.ClassName
+        if cls ~= "RemoteEvent" and cls ~= "RemoteFunction" and cls ~= "UnreliableRemoteEvent" then return end
+        if seen[r] then return end
+        seen[r] = true
+        if APP.gui then local okG, inGui = pcall(r.IsDescendantOf, r, APP.gui) if okG and inGui then return end end
+        local p = pathOf(r)
+        if dangerPath(p) then return end
+        out[#out + 1] = { r = r, path = p, cls = cls, score = scorePath(p) }
+    end
+    if RF.app and RF.app.INDEX and type(RF.app.INDEX.remotes) == "table" then for _, r in ipairs(RF.app.INDEX.remotes) do add(r) end end
+    if #out == 0 then for _, d in ipairs(game:GetDescendants()) do add(d) end end
+    table.sort(out, function(a, b)
+        local ea, eb = liveEntry(a.path), liveEntry(b.path)
+        local ta = ea and (ea.out + ea.inn) or 0
+        local tb = eb and (eb.out + eb.inn) or 0
+        local sa = a.score + (ta > 0 and 25 or 0) + (a.cls == "RemoteFunction" and 8 or 0)
+        local sb = b.score + (tb > 0 and 25 or 0) + (b.cls == "RemoteFunction" and 8 or 0)
+        if sa ~= sb then return sa > sb end
+        return a.path < b.path
+    end)
+    return out
+end
+
+function RF.start(aggressive)
+    if RF.running then return false, "fuzzer masih jalan" end
+    local list = RF.remotes()
+    if #list == 0 then return false, "tidak ada remote (jalankan Scan dulu)" end
+    RF.running = true
+    RF.results, RF.order = {}, {}
+    RF.sent, RF.dry, RF.errors, RF.pendingInvoke = 0, 0, 0, 0
+    if RF.cfg.startLive and type(APP.LiveStart) == "function" and type(APP.LiveOn) == "function" and not APP.LiveOn() then pcall(APP.LiveStart) RF.startedLive = true end
+    if aggressive then RF.cfg.rate = math.max(RF.cfg.rate, 6) RF.cfg.payloadsPerRemote = math.max(RF.cfg.payloadsPerRemote, 3) end
+    local limit = math.min(#list, RF.cfg.maxRemotes)
+    for i = 1, limit do if not RF.running then break end sendOne(list[i], aggressive and true or false) end
+    RF.running = false
+    local stats = { remotes = limit, sent = RF.sent, dry = RF.dry, errors = RF.errors, candidates = #candidateRows(1000) }
+    LOG.add("info", ("[RF] fuzz selesai: %d remote | kirim %d | dry %d | error %d | kandidat %d"):format(stats.remotes, stats.sent, stats.dry, stats.errors, stats.candidates))
+    return true, stats
+end
+function RF.stop() RF.running = false end
+
+function RF.report()
+    local lines = { "# Remote Fuzzer Report v" .. VERSION_RF, ("mode: dry=%s danger=%s rate=%s payloads=%s maxRemotes=%s"):format(tostring(RF.cfg.dryRun), tostring(RF.cfg.includeDanger), tostring(RF.cfg.rate), tostring(RF.cfg.payloadsPerRemote), tostring(RF.cfg.maxRemotes)), "", "## Kandidat tertinggi" }
+    local shown = 0
+    for _, r in ipairs(sortedResults()) do
+        if r.hot or (r.best or 0) >= RF.cfg.hotScore or (r.effects or 0) > 0 or (r.returns or 0) > 0 then
+            shown = shown + 1
+            lines[#lines + 1] = ("- **%d** `%s` `%s` | coba %d err %d ret %d fx %d | %s"):format(r.best or 0, r.path, r.cls, r.tries or 0, r.errors or 0, r.returns or 0, r.effects or 0, clean(r.why or "-", 180))
+            for _, s in ipairs(r.samples or {}) do lines[#lines + 1] = "  - sample: `" .. clean(s, 160):gsub("`", "'") .. "`" end
+            if shown >= 60 then break end
+        end
+    end
+    if shown == 0 then lines[#lines + 1] = "- belum ada kandidat" end
+    return table.concat(lines, "\n")
+end
+function RF.save()
+    if not CAN_WRITE then return nil end
+    local root = W.ensureRoot()
+    local dir = root .. "/fuzz"
+    pcall(CAP.makefolder, dir)
+    local report = RF.report()
+    local path = dir .. "/remote_fuzz_report.md"
+    pcall(CAP.writefile, path, report)
+    if RF.cfg.saveJSONL then
+        local jpath = dir .. "/remote_fuzz_results.jsonl"
+        pcall(CAP.writefile, jpath, "")
+        for _, r in ipairs(sortedResults()) do
+            local okJ, j = pcall(function() return HttpService:JSONEncode({ path = r.path, cls = r.cls, best = r.best, last = r.last, tries = r.tries, errors = r.errors, returns = r.returns, effects = r.effects, why = r.why, samples = r.samples }) end)
+            if okJ then pcall(CAP.appendfile, jpath, j .. "\n") end
+        end
+        return path, jpath
+    end
+    return path
+end
+function RF.Destroy()
+    RF.alive = false
+    RF.running = false
+    if ENV.DumperPP_RemoteFuzz == RF then ENV.DumperPP_RemoteFuzz = nil end
+end
+
+local function buildUI(app)
+    local t0 = os.clock()
+    while RF.alive and RF.app == app and not app.Panel and os.clock() - t0 < 180 do task.wait(0.25) end
+    if not (RF.alive and RF.app == app and app.Panel) then return end
+    local PN, TT = app.Panel, app.Panel.T
+    local body = PN.section("rfuzz", "Remote Fuzzer  |  RF v" .. VERSION_RF, false, 68, "payload acak + scoring efek samping")
+    RF.ui = body.Parent
+    local busy = false
+    local dryB, dangerB
+    local function paint()
+        dryB.Text = "DRY-RUN: " .. (RF.cfg.dryRun and "ON" or "OFF")
+        dryB.BackgroundColor3 = RF.cfg.dryRun and TT.warn or TT.off
+        dryB.TextColor3 = RF.cfg.dryRun and TT.bg or TT.text
+        dangerB.Text = "DANGER: " .. (RF.cfg.includeDanger and "ON" or "OFF")
+        dangerB.BackgroundColor3 = RF.cfg.includeDanger and TT.bad or TT.off
+        dangerB.TextColor3 = RF.cfg.includeDanger and TT.bg or TT.text
+    end
+    local function run(b, aggressive)
+        if busy then return end
+        busy = true
+        b.Text = aggressive and "agresif..." or "fuzz..."
+        task.spawn(function()
+            local ok, res, err = pcall(RF.start, aggressive)
+            busy = false
+            b.Text = aggressive and "FUZZ AGRESIF" or "FUZZ AMAN"
+            if not ok then PN.say("fuzz error: " .. tostring(res), TT.bad)
+            elseif not res then PN.say(tostring(err), TT.warn)
+            else
+                PN.say(("[RF] %d remote | kirim %d | dry %d | err %d | kandidat %d"):format(res.remotes or 0, res.sent or 0, res.dry or 0, res.errors or 0, res.candidates or 0), TT.accent)
+                PN.show(candidateRows(70))
+                local p = RF.save()
+                if p then PN.say("laporan fuzz: " .. tostring(p), TT.accent) end
+            end
+        end)
+    end
+    PN.row(body, {
+        { "FUZZ AMAN", function(b) run(b, false) end, { BackgroundColor3 = TT.accent, TextColor3 = TT.bg, Font = Enum.Font.GothamBold } },
+        { "FUZZ AGRESIF", function(b) run(b, true) end, { BackgroundColor3 = TT.warn, TextColor3 = TT.bg, Font = Enum.Font.GothamBold } },
+    }, 30)
+    dryB = PN.button(body, "", function() RF.cfg.dryRun = not RF.cfg.dryRun paint() PN.say("dry-run " .. tostring(RF.cfg.dryRun), TT.warn) end, { Size = UDim2.new(1, 0, 0, 28) })
+    dangerB = PN.button(body, "", function() RF.cfg.includeDanger = not RF.cfg.includeDanger paint() PN.say("danger remote " .. (RF.cfg.includeDanger and "ikut" or "dilewati"), TT.bad) end, { Size = UDim2.new(1, 0, 0, 28) })
+    paint()
+    PN.row(body, {
+        { "STOP", function() RF.stop() PN.say("fuzz dihentikan", TT.warn) end, { BackgroundColor3 = TT.bad, TextColor3 = TT.bg } },
+        { "KANDIDAT OP", function() PN.show(candidateRows(80)) end, { BackgroundColor3 = TT.blue, TextColor3 = TT.bg } },
+    }, 28)
+    PN.button(body, "SIMPAN LAPORAN", function()
+        local p, j = RF.save()
+        if p then PN.say("laporan: " .. tostring(p) .. (j and (" | " .. tostring(j)) or ""), TT.accent) else PN.say("executor tanpa writefile / belum ada hasil", TT.warn) end
+    end, { Size = UDim2.new(1, 0, 0, 28) })
+end
+
+local function attach(app)
+    if not (type(app) == "table" and type(app.INDEX) == "table") then warn("[RF] struktur Dumper++ tidak cocok") return end
+    RF.app = app
+    task.spawn(buildUI, app)
+end
+pcall(attach, APP)
+onCleanup(function() pcall(RF.Destroy) end)
+print("[RF] Remote Fuzzer v" .. VERSION_RF .. " dimuat")
+end)
+if not okRF then warn("[RF] gagal dimuat: " .. tostring(errRF)) end
